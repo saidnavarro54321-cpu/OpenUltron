@@ -22,12 +22,15 @@ Conversion to EvalRecord:
 from __future__ import annotations
 
 import ast
+import logging
 import random
 from typing import Iterable, List, MutableMapping, Optional
 
 from ultron.evals.core.dataset import DatasetProvider
 from ultron.evals.core.splits import apply_split
 from ultron.evals.core.types import EvalRecord
+
+LOGGER = logging.getLogger(__name__)
 
 HF_DATASET_ID = "neulab/agent-data-collection"
 # Use 'std' split — the normalised, model-agnostic format present in every config.
@@ -154,8 +157,9 @@ class ADPDataset(DatasetProvider):
                     rows.append(dict(row))  # type: ignore[arg-type]
                     if row_cap is not None and len(rows) >= row_cap:
                         break
-            except Exception:
-                # Skip configs that fail to load (gated, missing, etc.)
+            except Exception as exc:
+                # Skip configs that fail to load (gated, missing, etc.), but say so
+                LOGGER.warning("ADP config %s skipped: %s", cfg, exc)
                 continue
 
         effective_seed = 42 if seed is None else seed

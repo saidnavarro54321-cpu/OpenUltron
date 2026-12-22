@@ -69,5 +69,8 @@ def test_external_provider_respects_split(mod_name, cls_name):
     train_ids = {r.record_id for r in train.iter_records()}
     test_ids = {r.record_id for r in test.iter_records()}
     if len(train_ids) + len(test_ids) < 10:
+        if not train_ids and not test_ids:
+            pytest.fail(f"{cls_name} returned 0 records for both splits")
         pytest.skip("sample too small to verify disjointness meaningfully")
+    assert train_ids and test_ids, "one split came back empty"
     assert train_ids.isdisjoint(test_ids)

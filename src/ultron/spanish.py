@@ -59,7 +59,8 @@ _STRONG = set(
     "temprano tenes tengo tiene tienes todas todo todos tus una unas unos usted "
     "vamos veces ventana viernes vos voy y ya hecho cancela cancelado cerrado "
     "enviado perdon si mejor dejalo espera detente callate borra borrar apaga "
-    "prende".split()
+    "prende"
+    " volumen brillo compu bloqueada baje buscando abriendo".split()
 )
 _WEAK = set("a al con de el en es la las le me no o se son sin su te tu un va".split())
 

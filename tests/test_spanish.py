@@ -186,3 +186,26 @@ def test_stop_and_wake_words():
         assert desktop._STOP.match(said), said
     assert not desktop._STOP.match("para mañana poneme una alarma")
     assert desktop._WAKE_PREFIX.sub("", "Oye Ultrón, abrí YouTube") == "abrí YouTube"
+
+
+@pytest.mark.parametrize(
+    "english",
+    [
+        "It's 3:05 PM.",
+        "It's 1:05 PM.",
+        "Today is Tuesday, 22 December 2026.",
+        "Done.",
+        "Volume set to about 50%.",
+        "Volume up 10%.",
+        "Volume down 10%.",
+        "PC locked.",
+        "Okay, cancelled.",
+        "Opened Ultron's own browser.",
+        "Opened Spotify.",
+        "Spotify was already open; I brought it to the front.",
+        "Searching Google for cats.",
+    ],
+)
+def test_every_fixed_reply_gets_the_spanish_voice(english):
+    reply = spanish.answer(english)
+    assert reply != english and spanish.is_spanish(reply), reply
