@@ -72,6 +72,7 @@ press escape
 type "2+3="
 Next screen text "Display is 5". Your reply:
 done "2 plus 3 is 5."
+say and done speak the user's language: for a request in Spanish, Spanish with "vos".
 Never close, delete or change anything the request didn't ask for.
 Never type passwords, PINs or card numbers. If you can't do it, say why, then done."""
 
@@ -353,8 +354,9 @@ def _do(  # noqa: ANN001
 
 # "open Calculator" / "open Calculator and add 12 and 30": the open needs no model
 _OPEN_FIRST = re.compile(
-    r"^(?:please\s+)?(?:open|launch|start|go to)\s+(.+?)"
-    r"(?:\s*(?:,|\band then\b|\band\b)\s+(.+?))?[.!]?$",
+    r"^(?:(?:please|por favor)\s+)?(?:open|launch|start|go to|abr[ií]me|abr[ií]|abre|"
+    r"[áa]breme|and[áa] a)\s+(?:(?:la|el)\s+)?(.+?)"
+    r"(?:\s*(?:,|\band then\b|\band\b|\by luego\b|\by\b)\s+(.+?))?[.!]?$",
     re.I,
 )
 _NUMS = re.compile(r"\d[\d,.]*\d|\d")

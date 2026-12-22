@@ -36,6 +36,7 @@ from urllib.parse import quote
 import httpx
 import tomllib
 
+from ultron import spanish
 from ultron.core.paths import get_config_dir
 from ultron.core.utils import open_path
 from ultron.server.ultron_safety import _lock, db, looks_secret
@@ -176,8 +177,11 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
-def _asked(said: str, pattern: str) -> bool:
-    return re.search(pattern, said or "", re.I) is not None
+def _asked(said: str, pattern: str, in_spanish: str) -> bool:
+    return (
+        re.search(pattern, said or "", re.I) is not None
+        or re.search(in_spanish, spanish.bare(said or "")) is not None
+    )
 
 
 def _untrusted(source: str, data: Any) -> dict[str, Any]:
@@ -615,6 +619,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if not _asked(
             said,
             r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that))\b",
+            spanish.REMEMBER,
         ):
             return "Only save memories when the user explicitly asks you to remember something."
         if not fact:
@@ -633,7 +638,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "forget":
         words = str(args.get("fact", "")).strip()
-        if not words or not _asked(said, r"\b(forget|delete|remove|erase|bhool)\b"):
+        if not words or not _asked(
+            said, r"\b(forget|delete|remove|erase|bhool)\b", spanish.FORGET
+        ):
             return "Only forget things when the user asks."
         with _lock, db() as con:
             n = con.execute(
@@ -647,7 +654,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "set_reminder":
         text = str(args.get("text", "")).strip()[:200]
         if not _asked(
-            said, r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b"
+            said,
+            r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b",
+            spanish.REMIND,
         ):
             return "Only set reminders the user asked for."
         when = _parse_when(args.get("at"), args.get("in_minutes"))
@@ -746,6 +755,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if not _asked(
             said,
             r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b",
+            spanish.SCREEN,
         ):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
@@ -846,7 +856,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
-        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
+        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b", spanish.CLIPBOARD):
             return "Only read the clipboard when the user asks about what they copied."
         text = _clipboard()[:4000]
         return _untrusted("the clipboard", text or "(the clipboard has no text)")

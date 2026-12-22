@@ -194,10 +194,21 @@ _ALIASES = {
     "vscode": "code",
     "visual studio code": "code",
     "control panel": "control",
+    # Spanish, with and without accents
+    "calculadora": "calc",
+    "bloc de notas": "notepad",
+    "explorador": "explorer",
+    "explorador de archivos": "explorer",
+    "archivos": "explorer",
+    "configuracion": "ms-settings:",
+    "configuración": "ms-settings:",
+    "administrador de tareas": "taskmgr",
+    "panel de control": "control",
 }
 
 _BROWSER_NAMES = {
     "browser",
+    "navegador",
     "web",
     "internet",
     "edge",
@@ -335,9 +346,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             own_browser.open_url("about:blank")  # Ultron's profile, not the user's
             return "Opened Ultron's own browser."
         # Already open? Bring it forward rather than start one more copy each time.
-        if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
-            hwnd := _running(key)
-        ):
+        if not re.search(
+            r"\bnew\b|\banother\b|\bnuev[oa]\b|\botr[oa]\b", said, re.I
+        ) and (hwnd := _running(key)):
             from ultron.server.desktop_control import focus
 
             focus(hwnd)

@@ -67,7 +67,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
+  lang: 'es-NI' | 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -86,8 +86,8 @@ type Settings = {
 
 const DEFAULTS: Settings = {
   accent: 'ultron',
-  ears: 'browser',
-  lang: 'en-IN',
+  ears: 'whisper', // on this PC, and it follows Spanish and English in one chat
+  lang: 'es-NI',
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
@@ -110,11 +110,11 @@ const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
-const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
+const NEW_CHAT = /^\W*(ultron\W+)?(empez[aá]|empieza|abr[ií]|abre)?\W*(una )?(conversaci[oó]n|charla) nueva\W*$|^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
-const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+const LEARN_VOICE = /\b(aprend[eé]|grab[aá]) mi voz\b|\b(learn|train on|record|set up|remember) my voice\b/i;
+const STOP_WORDS = /^\W*(ultron\W+)?(par[aá]|par[aá]te|esper[aá]|esper[aá]te|c[aá]llate|callate|silencio|(ya )?basta|dejalo|det[eé]nte)(\s+(pues|ya|ultron))?\W*$|^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -154,6 +154,9 @@ function systemPrompt(s: Settings, brief = false): string {
   const language =
     s.lang === 'pt-BR'
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
+      : s.lang === 'es-NI'
+      ? 'The user speaks Spanish (from Nicaragua) and English: reply in the language of their last message. ' +
+        'In Spanish use natural Nicaraguan Spanish with "vos" (decime, querés, podés), and never call them "sir".'
       : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
       : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
@@ -163,8 +166,8 @@ function systemPrompt(s: Settings, brief = false): string {
     return (
       'You are Ultron, a calm, precise personal AI assistant speaking out loud. ' +
       'Asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
-      (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
+      `${s.lang === 'hi-IN' || s.lang === 'es-NI' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      (s.callMe ? `Call the user "${s.callMe}" sometimes${s.lang === 'es-NI' ? ', only in English' : ''}. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
   return (
@@ -176,7 +179,7 @@ function systemPrompt(s: Settings, brief = false): string {
     'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
     'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
     `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
-    (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
+    (s.callMe ? `Address the user as "${s.callMe}" occasionally${s.lang === 'es-NI' ? ', only in English' : ''}. ` : '') +
     `The current time is ${new Date().toLocaleString()}.`
   );
 }
@@ -245,6 +248,19 @@ async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
   return r.blob();
+}
+
+/** A sentence in Spanish: its own marks and accents, or two of its small words. */
+function isSpanish(text: string): boolean {
+  if (/[¿¡ñ]/i.test(text)) return true;
+  if (/[ãõç\u0900-\u097f]/i.test(text)) return false;
+  const hits = text.toLowerCase().match(/(?<![a-záéíóú])(que|qué|para|pero|está|esta|los|las|una|del|con|por|tenés|querés|listo|hola|sí|vos|mi|tu|el|es)(?![a-záéíóú])/g);
+  return (hits?.length ?? 0) >= 2 || /^\W*(listo|hola|sí|dale|claro|gracias)\W*$/i.test(text);
+}
+
+function pickSpanishVoice(): SpeechSynthesisVoice | undefined {
+  const voices = speechSynthesis.getVoices();
+  return ['es-NI', 'es-HN', 'es-MX', 'es'].map((l) => voices.find((v) => v.lang.startsWith(l))).find(Boolean);
 }
 
 function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
@@ -843,11 +859,14 @@ export function UltronPage() {
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
+        const spanish = !hindi && isSpanish(text);
+        const other = s.lang === 'es-NI' && !spanish ? 'en-US' : s.lang;
+        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : spanish ? 'es-NI' : other).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : spanish ? pickSpanishVoice() : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
         if (hindi) u.lang = 'hi-IN';
+        else if (spanish) u.lang = v?.lang ?? 'es-NI';
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -2124,6 +2143,7 @@ export function UltronPage() {
             <label>
               Language you speak
               <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
+                <option value="es-NI">Español (Nicaragua) + English</option>
                 <option value="en-IN">English (India)</option>
                 <option value="en-GB">English (UK)</option>
                 <option value="en-US">English (US)</option>

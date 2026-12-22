@@ -106,10 +106,10 @@ def test_no_self_coding_or_scanning_is_offered(defaults):
 
 def test_a_yes_in_spanish_counts():
     for yes in ("sí", "Sí.", "si, ultron", "dale", "confirmo", "hazlo"):
-        assert b._YES.match(yes), yes
+        assert b._says_yes(yes), yes
     for other in ("sí pero no", "si puedes mañana", "no", "cancela"):
-        assert not b._YES.match(other), other
-    assert b._NO.match("cancela") and b._NO.match("detente")
+        assert not b._says_yes(other), other
+    assert b._says_no("cancelá") and b._says_no("detente")
 
 
 def test_only_ultrons_own_profile_may_be_used():

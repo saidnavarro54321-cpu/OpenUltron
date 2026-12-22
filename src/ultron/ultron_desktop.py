@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-from ultron import voice_id
+from ultron import spanish, voice_id
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,15 +63,22 @@ _DEFAULTS = {
     "follow_up_s": 8,
     "pause_s": 1.1,
 }
-_HALLUCINATION = re.compile(
-    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
+_HALLUCINATION = spanish.Either(
+    re.compile(r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I),
+    r"^\W*(gracias( por ver( el video)?)?|suscribete.*|subtitulos .*amara.*)\W*$",
 )
-_STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+_STOP = spanish.Either(
+    re.compile(
+        r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+    ),
+    r"^\W*(para|parate|espera|esperate|callate|silencio|(ya )?basta|cancela|dejalo|"
+    r"detente|ya estuvo)( pues| ya| ultron)?\W*$",
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
 _ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
+_WAKE_PREFIX = re.compile(
+    r"^\W*(hey|hi|he|okay|ok|oye|ey|hola|mira)?\W*" + _ULTRON + r"\b\W*", re.I
+)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
@@ -176,7 +183,8 @@ def _uses_local_omniroute() -> bool:
 
 
 def _stt_language() -> str:
-    return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "en"
+    """One fixed language, or "" to tell the user's languages apart by ear."""
+    return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower()
 
 
 def ensure_services() -> None:
@@ -349,7 +357,7 @@ AUDIO_LOCK = threading.Lock()
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+    return [w for w in re.findall(r"[a-z0-9']+", spanish.bare(text)) if len(w) > 2]
 
 
 def is_echo(heard: str, said: list[str]) -> bool:
@@ -417,9 +425,22 @@ class Mouth:
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
+        self._sapi_voice(spanish.is_spanish(text))
         self._sapi.Speak(text, 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
+
+    def _sapi_voice(self, in_spanish: bool) -> None:
+        """Windows' own voice for the language, if one is installed; else as it is."""
+        primary = 0x0A if in_spanish else 0x09  # Windows language ids: Spanish, English
+        try:
+            for v in self._sapi.GetVoices():
+                ids = v.GetAttribute("Language").split(";")
+                if any(int(i, 16) & 0x3FF == primary for i in ids if i):
+                    self._sapi.Voice = v
+                    return
+        except Exception:
+            log.warning("Couldn't choose an offline voice", exc_info=True)
 
     def _synth(self) -> None:
         while True:
@@ -584,7 +605,10 @@ def list_mics() -> list[str]:
 
 # "Learn my voice" opens the voice setup in the window (recording there, never by ear:
 # by ear it learned Ultron's own prompts). The server answers it and "forget my voice".
-_LEARN = re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I)
+_LEARN = spanish.Either(
+    re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I),
+    r"\b(aprende|aprendete|graba) mi voz\b",
+)
 
 
 class Ears:
@@ -599,7 +623,9 @@ class Ears:
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
         wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
         stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
+            # "base.en" is a little better, but hears English only
+            os.environ.get("ULTRON_DESKTOP_STT")
+            or ("base.en" if _stt_language() == "en" else "base"),
             device="cpu",
             compute_type="int8",
         )
@@ -750,20 +776,22 @@ class Ears:
         self.app.set_state("thinking")
         # beam 5 + the words Ultron hears most: as fast as greedy here, fewer mishearings
         # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
+        language = _stt_language() or spanish.heard_language(stt, audio)
         segs, _ = stt.transcribe(
             audio,
-            language=_stt_language(),
+            language=language,
             beam_size=5,
             vad_filter=True,
-            initial_prompt=_STT_HINTS,
+            initial_prompt=spanish.STT_HINT if language == "es" else _STT_HINTS,
             hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
         )
         text = " ".join(seg.text for seg in segs).strip()
         text = _WAKE_PREFIX.sub("", text).strip()
-        log.info("Heard: %s", text[:200])
+        log.info("Heard (%s): %s", language, text[:200])
+        ready = "Decime." if language == "es" else "Yes, sir?"
         if not text or _HALLUCINATION.match(text):
             if wake_word:
-                self.app.mouth.say("Yes, sir?")
+                self.app.mouth.say(ready)
                 self.app.conversing = True
             return
         if not owner_voice(audio):

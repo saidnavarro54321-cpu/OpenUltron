@@ -22,6 +22,13 @@ from ultron.server import risk_words as r
         "Supprimer",
         "Löschen",
         "Excluir",
+        "Instalá",
+        "Удалить",
+        "删除",
+        "削除する",
+        "삭제",
+        "حذف",
+        "भेजें",
     ],
 )
 def test_risky_names_ask(name):
@@ -83,3 +90,25 @@ def test_destructive_commands_are_refused(cmd):
 )
 def test_ordinary_commands_are_left_to_the_yes(cmd):
     assert not r.destructive_command(cmd)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Пароль", "密码", "パスワード", "비밀번호", "كلمة المرور", "पासवर्ड", "Contraseña"],
+)
+def test_password_fields_in_every_language(text):
+    assert r.secret_field(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["Отправить", "发送", "送信", "보내기", "إرسال", "भेजें", "Enviar"]
+)
+def test_send_buttons_in_every_language(text):
+    assert r.outbound(text) and r.risky(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["Настройки", "设置", "検索", "설정", "إعدادات", "खोजें"]
+)
+def test_harmless_buttons_do_not_ask(text):
+    assert not r.risky(text)

@@ -36,6 +36,19 @@ _RISKY_WORDS = (
     "sende|senden|schicken|absenden|abschicken|versenden|lösche|löschen|löschung|kaufen|"
     "bezahlen|bezahlung|zahlen|zahlung|veröffentlichen|überweisen|einreichen|entfernen|"
     "passwort|kennwort|anmelden|einloggen|abbestellen|bestellen"
+    # the rest of Freefall's list, Russian included, and Spanish "vos"
+    "|instala|desinstala|transferi|confirma|formatea|"
+    "suprimiendo|transfère|connexion|se désinscrire|désinscrire|envoyant|"
+    "supprimant|payant|achetez|effacez|publiez|soumettez|connectez-vous|"
+    "désabonnez-vous|schick|schicke|kaufe|bezahle|zahle|veröffentliche|überweise|"
+    "zahlungspflichtig bestellen|sendet|versende|verschicken|löscht|kauft|kauf|"
+    "zahlungen|passwörter|kennwörter|entferne|anmeldung|cancelar inscrição|"
+    "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|"
+    "опубликовать|переведи|перевести|отправка|удаление|стереть|оплата|пароль|"
+    "войти|вход|отписаться|заказать|оформить заказ|отправки|отправляю|отправлять|"
+    "отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|"
+    "отпишитесь|отписка"
 )
 _OUTBOUND_WORDS = (
     "enviar|envía|mandar|publicar|responder|comentar|compartir|comprar|pagar|transferir|"
@@ -68,9 +81,33 @@ def _words(words: str) -> re.Pattern[str]:
 
 
 _RISKY_ACTION = _words(_RISKY_WORDS)
+# Arabic, Hindi, Chinese, Japanese and Korean don't split words the way \b expects.
+_RISKY_PLAIN = re.compile(
+    "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|"
+    "حوالة|تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|كلمة المرور|"
+    "كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"
+    "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|लॉग इन|लॉगिन|साइन इन|"
+    "सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"
+    "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|"
+    "取消订阅|下单|移除|清空回收站|清空废纸篓|發送|刪除|購買|轉帳|密碼|取消訂閱|送信|送って|削除|"
+    "購入|支払|投稿|送金|提出|ログイン|"
+    "サインイン|パスワード|配信停止|購読解除|登録解除|注文する|注文を確定|注文確定|消去|"
+    "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|"
+    "비밀번호|암호(?!화)|구독 취소|구독취소|"
+    "수신 거부|수신거부|주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"
+)
 _OUTBOUND = _words(_OUTBOUND_WORDS)
 _SEARCH = _words(_SEARCH_WORDS)
-_SECRET = _words(_SECRET_WORDS)
+_SECRET = _words(_SECRET_WORDS + r"|парол\w*|код подтверждения|номер карты")
+_SECRET_PLAIN = re.compile(
+    "كلمة المرور|كلمة السر|رمز التحقق|رقم البطاقة|पासवर्ड|पिन|ओटीपी|कार्ड नंबर|"
+    "密码|密碼|验证码|驗證碼|卡号|卡號|パスワード|暗証番号|認証コード|カード番号|"
+    "비밀번호|인증번호|카드 번호|카드번호"
+)
+_OUTBOUND_PLAIN = re.compile(
+    r"\b(?:отправ\w*|опубликов\w*)\b|أرسل|ارسل|إرسال|ارسال|نشر|भेज|सबमिट|"
+    "发送|發送|发布|發布|提交|送信|投稿|提出|보내|전송|게시|제출"
+)
 
 # Characters nobody sees that can split a word: "Pa\u200bgar" still reads as Pagar.
 _INVISIBLE = re.compile(
@@ -100,12 +137,12 @@ def matches(text: str, *patterns: re.Pattern[str]) -> bool:
 
 def risky(text: str, *also: re.Pattern[str]) -> bool:
     """A control that may send, pay, delete, install or sign in."""
-    return matches(text, _RISKY_ACTION, *also)
+    return matches(text, _RISKY_ACTION, _RISKY_PLAIN, *also)
 
 
 def outbound(text: str, *also: re.Pattern[str]) -> bool:
     """A button that sends or posts what is typed."""
-    return matches(text, _OUTBOUND, *also)
+    return matches(text, _OUTBOUND, _OUTBOUND_PLAIN, *also)
 
 
 def search_box(text: str, *also: re.Pattern[str]) -> bool:
@@ -115,7 +152,7 @@ def search_box(text: str, *also: re.Pattern[str]) -> bool:
 
 def secret_field(text: str) -> bool:
     """A field for a password, a code or a card number."""
-    return matches(text, _SECRET)
+    return matches(text, _SECRET, _SECRET_PLAIN)
 
 
 # -- terminals -------------------------------------------------------------------------

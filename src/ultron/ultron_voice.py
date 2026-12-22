@@ -15,11 +15,15 @@ import threading
 
 import numpy as np
 
+from ultron.spanish import is_spanish
+
 VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
 PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
+# Same for Spanish: a Nicaraguan voice.
+SPANISH_VOICE = os.environ.get("ULTRON_SPANISH_VOICE", "es-NI-FedericoNeural")
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
 # way, and the Hindi voice reads it far better (Whisper check: 0.97 vs 0.78 match).
 # ponytail: a word list, not a language model; grow it from what Ultron actually says.
@@ -80,6 +84,13 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
+def voice_for(text: str, voice: str | None = None) -> str:
+    """The voice for this sentence's language; *voice* is the English one."""
+    if is_spanish(text):
+        return SPANISH_VOICE
+    return HINDI_VOICE if is_hindi(text) else voice or VOICE
+
+
 def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
     import edge_tts
@@ -89,7 +100,7 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE if is_hindi(text) else voice or VOICE,
+            voice_for(text, voice),
             rate=RATE,
             pitch=PITCH,
         ).stream():

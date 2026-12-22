@@ -126,9 +126,17 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 | Bug-bounty scanning is not offered | `ULTRON_ENABLE_BUGBOUNTY=1` |
 | Ultron can't change its own code | `ULTRON_SELF_DEV=1` |
 
+**Spanish and English, mixed.** Ultron hears both without switching anything, answers in the one you used, and in Spanish speaks with a Nicaraguan voice and "vos". Commands, reminders, "stop" and yes/no work in both. In `cloud-keys.env`:
+
+| Setting | Default |
+|---|---|
+| `ULTRON_LANGUAGES` | `es,en` (empty: any language) |
+| `ULTRON_SPANISH_VOICE` | `es-NI-FedericoNeural` (`es-NI-YolandaNeural` is the other one) |
+| `ULTRON_DESKTOP_STT` | `base`; `small` hears accents better and is about 3 times slower |
+
 Not covered by "local": the spoken voice uses Microsoft's online voices unless you turn on **Private voice** in the tray menu, and mail, calendar, weather and web search still use their own services.
 
-Buttons that send, pay or delete ask first in Spanish, Portuguese, French and German too. In a terminal, every command and every Enter asks, and destructive commands are refused.
+Buttons that send, pay or delete ask first in English, Spanish, Portuguese, French, German, Russian, Arabic, Hindi, Chinese, Japanese and Korean. In a terminal, every command and every Enter asks, and destructive commands are refused.
 
 - Everything listens on `127.0.0.1` only. Telemetry from upstream is switched off.
 - Your wake word, speech-to-text and voiceprint stay on your PC. Only the text of your request goes to the AI model you chose, and the voice assistant can run fully local.

@@ -23,6 +23,18 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _users_language(model: WhisperModel, path: str) -> Optional[str]:
+    """Which of the user's languages the file is in (ULTRON_LANGUAGES)."""
+    from ultron.spanish import heard_language
+
+    try:
+        from faster_whisper.audio import decode_audio
+
+        return heard_language(model, decode_audio(path))
+    except Exception:  # Whisper then chooses by itself
+        return None
+
+
 @SpeechRegistry.register("faster-whisper")
 class FasterWhisperBackend(SpeechBackend):
     """Local speech-to-text using Faster-Whisper (CTranslate2)."""
@@ -119,6 +131,8 @@ class FasterWhisperBackend(SpeechBackend):
                 kwargs = {}
                 if language:
                     kwargs["language"] = language
+                elif mine := _users_language(model, tmp.name):
+                    kwargs["language"] = mine
                 if hotwords := os.environ.get("ULTRON_STT_HOTWORDS", "").strip():
                     kwargs["hotwords"] = hotwords  # names Whisper mishears
 

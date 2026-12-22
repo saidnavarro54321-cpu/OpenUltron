@@ -29,7 +29,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ultron import spanish
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
+from ultron.server import own_browser
 from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
@@ -113,13 +115,11 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?|"
-    r"s[ií]|dale|adelante|confirmo|hazlo|env[ií]al[oa])\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
 _NO = re.compile(
-    r"^\s*(no|nope|nah|cancel|cancela(r|lo)?|det[eé]n(te|lo)?|stop|don'?t|mat|"
-    r"nahi|rehne do)\b",
+    r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b",
     re.I,
 )
 _YES_AND = re.compile(
@@ -129,6 +129,14 @@ _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set(
     "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non".split()
 )
+
+
+def _says_yes(said: str) -> bool:
+    return _YES.match(said) is not None or spanish.yes(said)
+
+
+def _says_no(said: str) -> bool:
+    return _NO.match(said) is not None or spanish.no(said)
 
 
 def _restates(said: str, question: str) -> bool:
@@ -198,7 +206,7 @@ def _unverified_spoken_reply(
         "",
     )
     # Only what _approved would act on: a yes, or a yes restating a PC action.
-    runs = _YES.match(last) or (
+    runs = _says_yes(last) or (
         draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
     )
     if not voice_id.active() or not runs:
@@ -490,6 +498,11 @@ _GUARD_DESKTOP = (
     "screen before looking with desktop_elements in this turn. If what the user named isn't "
     "there, say so in one sentence and stop: don't press keys, go back or search to hunt for it. "
 )
+_GUARD_OWN_PROFILE = (
+    "Websites open in Ultron's own Edge profile, not the user's: the window you can use is that one. "
+    "The user's own browser is off limits; if a site there needs an account, ask the user to sign in "
+    "themselves in Ultron's profile. "
+)
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
@@ -554,6 +567,7 @@ def _guard_prompt() -> str:
     return (
         _GUARD_INTRO
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
+        + (_GUARD_OWN_PROFILE if own_browser.enabled() else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
         + (_GUARD_SELF_DEV if _self_dev_enabled() else _GUARD_NO_SELF_DEV)
@@ -1075,7 +1089,7 @@ def _announce(d: dict[str, Any]) -> str:
 def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     """Handle a pending draft/action. Returns the reply, or None to continue normally."""
     if draft.get("kind") == "pc":
-        if _YES.match(last) or _restates(last, draft.get("say", "")):
+        if _says_yes(last) or _restates(last, draft.get("say", "")):
             mod_name = draft.get("mod", "ultron.server.pc_control")
             mod = next((m for m in _modules() if m.__name__ == mod_name), None)
             if mod is None:
@@ -1087,9 +1101,10 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
                 result = f"That didn't work: {exc}"
             log_action(conv, f"approved:{draft['action']}", draft["args"], result)
             return result
-        if _NO.match(last):
-            return "Okay, cancelled."
-    elif _YES.match(last):
+        if _says_no(last):
+            said = "Okay, cancelled."
+            return spanish.answer(said) if spanish.is_spanish(last) else said
+    elif _says_yes(last):
         try:
             send_email(draft["to"], draft["subject"], draft["body"])
             log_action(
@@ -1102,7 +1117,7 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
         except Exception as exc:
             logger.warning("Sending email failed: %s", exc)
             return f"I couldn't send that email: {exc}"
-    if _NO.match(last):
+    if _says_no(last):
         return "Okay, I've discarded that draft."
     return None  # anything else: the draft is dropped and the message handled normally
 
@@ -1139,21 +1154,35 @@ _STEP_TOOLS = re.compile(
 
 _NO_CHANGE = "nothing on the page changed"  # desktop_control's click result says so
 # A request to act on the PC or a page (not a question): gets task-only context.
-_PC_TASK = re.compile(
-    r"\b(click|tap|press|open|close|scroll|type|unmute|mute|select|go back|go to|"
-    r"play|pause|skip|next|previous|like|follow|sort|search|switch|minimi[sz]e|maximi[sz]e)\b",
-    re.I,
+_PC_TASK = spanish.Either(
+    re.compile(
+        r"\b(click|tap|press|open|close|scroll|type|unmute|mute|select|go back|go to|"
+        r"play|pause|skip|next|previous|like|follow|sort|search|switch|minimi[sz]e|maximi[sz]e)\b",
+        re.I,
+    ),
+    r"\b(clic|toca|tocale|presiona|apreta|abri|abre|abrime|abreme|cerra|cierra|baja|"
+    r"bajale|sube|subi|subile|escribi|escribe|selecciona|elegi|elige|volve|regresa|"
+    r"anda a|ve a|reproduci|reproduce|pone|ponele|pausa|salta|busca|buscame|cambia|"
+    r"minimiza|maximiza|dale (clic|like|play)|ordena|segui|sigue)\b",
 )
-_ANNOUNCED = re.compile(
-    r"\b(let me|i'?ll|i will|i'?m going to|i am going to|i'?m on it)\b|"
-    r"\b(opening|clicking|going|navigating|searching|typing|pressing|scrolling|launching|"
-    r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b",
-    re.I,
+_ANNOUNCED = spanish.Either(
+    re.compile(
+        r"\b(let me|i'?ll|i will|i'?m going to|i am going to|i'?m on it)\b|"
+        r"\b(opening|clicking|going|navigating|searching|typing|pressing|scrolling|launching|"
+        r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b",
+        re.I,
+    ),
+    r"\b(voy a|ya voy|dejame|en eso estoy|(abriendo|buscando|escribiendo|cargando|"
+    r"entrando)\b[^.!?]{0,40}\bahora)\b",
 )
-_CLAIMED_DONE = re.compile(
-    r"\s*(done|all done|it'?s (now )?(open|done)|(i'?ve |i have )?(un)?(mut|click|tapp|open|"
-    r"press|play|paus|start|launch|clos|scroll|typ|search|select|turn)\w*ed)\b",
-    re.I,
+_CLAIMED_DONE = spanish.Either(
+    re.compile(
+        r"\s*(done|all done|it'?s (now )?(open|done)|(i'?ve |i have )?(un)?(mut|click|tapp|open|"
+        r"press|play|paus|start|launch|clos|scroll|typ|search|select|turn)\w*ed)\b",
+        re.I,
+    ),
+    r"\s*(listo|hecho|ya (esta|quedo|lo|la|abri|cerre)|(abri|cerre|escribi|busque|"
+    r"puse|pause|seleccione)\b)",
 )
 
 
@@ -1563,12 +1592,23 @@ _WEATHER_Q = re.compile(
     r"\b(?:weather|temperature|forecast|raining|humidity)\b.*?\b(?:in|at|for|of)\s+([^?!.]+)",
     re.I,
 )
-_LIVE_Q = re.compile(
-    r"\b(latest|current(?:ly)?|today'?s?|tonight|tomorrow|yesterday|this (?:week|month|year)"
-    r"|right now|news|headlines?|price|cost|rate|stocks?|shares?|score|won|winner|results?"
-    r"|election|weather|temperature|forecast|who is|who's|who was|who won|when is|when did"
-    r"|when was|where is|how much|how many)\b",
+_WEATHER_ES = re.compile(
+    r"\b(?:clima|temperatura|pron[oó]stico|llueve|lloviendo|llover|humedad|calor)\b.*?"
+    r"\b(?:en|para)\s+([^?!.]+)",
     re.I,
+)
+_LIVE_Q = spanish.Either(
+    re.compile(
+        r"\b(latest|current(?:ly)?|today'?s?|tonight|tomorrow|yesterday|this (?:week|month|year)"
+        r"|right now|news|headlines?|price|cost|rate|stocks?|shares?|score|won|winner|results?"
+        r"|election|weather|temperature|forecast|who is|who's|who was|who won|when is|when did"
+        r"|when was|where is|how much|how many)\b",
+        re.I,
+    ),
+    r"\b(ultim[oa]s?|actual(mente)?|hoy|esta (semana|noche)|este (mes|ano)|manana|ayer|"
+    r"ahorita|noticias|precio|cuesta|vale|cambio|dolar|acciones|marcador|gano|ganaron|"
+    r"resultados?|elecciones|clima|temperatura|pronostico|quien (es|fue|gano)|"
+    r"cuando (es|fue|juega)|donde (es|esta|queda)|cuant[oa]s?)\b",
 )
 _ASK = re.compile(
     r"^\W*((hey|ok|okay)\s+)?((ultron|ultron)\W+)?((can|could|would|will) you\s+|please\s+)*"
@@ -1576,11 +1616,16 @@ _ASK = re.compile(
     re.I,
 )
 # Questions about the user, this PC or Ultron's own tools are not web questions.
-_PERSONAL = re.compile(
-    r"\b(my|me|mine|i|i'?m|you|your|yourself|remind\w*|remember|e-?mails?|mail|inbox|"
-    r"calendar|meetings?|screen|pc|computer|laptop|battery|cpu|disk|apps?|open|close|"
-    r"bug bounty|time is it|the time|date today)\b",
-    re.I,
+_PERSONAL = spanish.Either(
+    re.compile(
+        r"\b(my|me|mine|i|i'?m|you|your|yourself|remind\w*|remember|e-?mails?|mail|inbox|"
+        r"calendar|meetings?|screen|pc|computer|laptop|battery|cpu|disk|apps?|open|close|"
+        r"bug bounty|time is it|the time|date today)\b",
+        re.I,
+    ),
+    r"\b(mi|mis|yo|vos|tu|tus|te|me|tengo|recordame|recordatorios?|correos?|mensajes?|"
+    r"calendario|reunion(es)?|pantalla|compu|computadora|bateria|disco|abri|abre|cerra|"
+    r"cierra|que hora|la hora)\b",
 )
 
 
@@ -1588,23 +1633,37 @@ _PERSONAL = re.compile(
 # answers, so a small model never reaches for a Google search or its own browser.
 _ULTRON_BROWSER = re.compile(r"\b(your|ultron'?s?) (own )?browser\b", re.I)
 # A follow-up about that page ("click discussions") once the talk is about it.
-_PAGE_ACT = re.compile(
-    r"\b(click|press|open|read|scroll|check|see|look|tab|link|button|page|select|go back)\b",
-    re.I,
+_PAGE_ACT = spanish.Either(
+    re.compile(
+        r"\b(click|press|open|read|scroll|check|see|look|tab|link|button|page|select|go back)\b",
+        re.I,
+    ),
+    r"\b(clic|toca|presiona|abri|abre|lee|leeme|baja|sube|subi|mira|ve|pestana|enlace|"
+    r"boton|pagina|selecciona|elegi|volve)\b",
 )
-_QUESTION = re.compile(
-    r"(what|who|whom|whose|when|where|why|how|is|are|was|were|do|does|did|can|could|"
-    r"will|would|should|tell)\b",
-    re.I,
+_QUESTION = spanish.Either(
+    re.compile(
+        r"(what|who|whom|whose|when|where|why|how|is|are|was|were|do|does|did|can|could|"
+        r"will|would|should|tell)\b",
+        re.I,
+    ),
+    r"\W*(que|quien|cual|cuando|donde|por que|como|es|son|esta|estan|hay|puede|podes|"
+    r"puedes|decime|dime|cuanto|cuantos|cuantas)\b",
 )
 # "open chrome" launches the browser; it's not about the page inside it.
-_LAUNCH_BROWSER = re.compile(
-    r"(open|launch|start)( up)? (microsoft )?(edge|chrome)( browser)?", re.I
+_LAUNCH_BROWSER = spanish.Either(
+    re.compile(
+        r"(open|launch|start)( up)? (microsoft )?(edge|chrome)( browser)?", re.I
+    ),
+    r"(abri|abre|abrime|abreme) (el )?(edge|chrome|navegador)",
 )
-_OWN_PAGE = re.compile(
-    r"\b(edge|chrome)\b|\bmy (web ?)?browser\b|"
-    r"\b(this|that|the|current|open|same)\s+(\w+\s+)?page\b|\balready open\b",
-    re.I,
+_OWN_PAGE = spanish.Either(
+    re.compile(
+        r"\b(edge|chrome)\b|\bmy (web ?)?browser\b|"
+        r"\b(this|that|the|current|open|same)\s+(\w+\s+)?page\b|\balready open\b",
+        re.I,
+    ),
+    r"\bmi navegador\b|\b(esta|esa|la|misma) (\w+ )?pagina\b|\bya abiert[oa]\b",
 )
 
 
@@ -1666,10 +1725,11 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
                     else "If the user named a different site or app, ignore this page."
                 )
             )
-    m = _WEATHER_Q.search(ask)
+    m = _WEATHER_Q.search(ask) or _WEATHER_ES.search(ask)
     if m:
         place = re.sub(
-            r"\b(right now|now|today|tomorrow|tonight|currently|please)\b",
+            r"\b(right now|now|today|tomorrow|tonight|currently|please|hoy|mañana|ahorita|"
+            r"ahora|por favor|pues)\b",
             "",
             m.group(1),
             flags=re.I,
@@ -1711,18 +1771,21 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         return
+    in_spanish = spanish.is_spanish(last)
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
         draft = None
     if draft is not None:
         done = _approved(conv, draft, last)
         if done is not None:
-            yield done
+            yield spanish.answer(done) if in_spanish else done
             return
 
     quick = _instant(conv, last)
+    if quick is None and (english := spanish.command(last)):
+        quick, in_spanish = _instant(conv, english), True
     if quick is not None:
-        yield quick
+        yield spanish.answer(quick) if in_spanish else quick
         return
 
     from ultron.server import pilot_mode
@@ -1745,7 +1808,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()}{spanish.reply_rule(last)} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     said_before = [
         m["content"]
@@ -1975,6 +2038,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             # Read the draft back from code, not the model: what the user
             # approves is exactly what would be sent (no paraphrased recipient).
             yield (" " if shown else "") + _announce(_DRAFTS[conv])
+            if in_spanish:
+                yield " Decí «sí» para hacerlo, o «cancelá»."
             return
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
