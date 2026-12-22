@@ -115,7 +115,7 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"haan?|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
 _NO = re.compile(
@@ -127,7 +127,10 @@ _YES_AND = re.compile(
 )
 _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set(
-    "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non".split()
+    (
+        "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non "
+        "para pare espera esperate cancela mejor todavia aun nunca pero"
+    ).split()
 )
 
 

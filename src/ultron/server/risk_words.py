@@ -187,11 +187,14 @@ _DESTRUCTIVE = re.compile(
     r"|\breg(?:\.exe)?\s+(?:delete|import|restore)\b"
     r"|\bvssadmin(?:\.exe)?\s+delete\b"
     r"|\bwmic\b[^\n]*\bdelete\b"
-    r"|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s[-/]e(?:c|nc\w*)?\s"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s[-/]e(?:c|n\w*)?\s"
     r"|\b(?:iex|invoke-expression)\b"
     r"|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*"
     r"(?:sudo\s+)?(?:\S*/)?(?:ba|z|da)?sh\b"
     r"|\b(?:curl|wget|iwr|irm)\b[^\n]*\|\s*(?:python[\d.]*|node|powershell|pwsh)\b"
+    r"|\bfind\b[^|&;\n]*\s-delete\b"
+    r"|\bgit\s+(?:clean\s+-\w*f|reset\s+--hard|push\b[^\n]*\s(?:--force|-f)\b)"
+    r"|\b(?:shred|wipefs)\s"
     r"|\b(?:set|add)-mppreference\b[^\n]*\s-(?:disable|exclusion)",
     re.I,
 )

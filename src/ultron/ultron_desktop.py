@@ -69,10 +69,10 @@ _HALLUCINATION = spanish.Either(
 )
 _STOP = spanish.Either(
     re.compile(
-        r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+        r"^\W*((stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*){1,3}$", re.I
     ),
-    r"^\W*(para|parate|espera|esperate|callate|silencio|(ya )?basta|cancela|dejalo|"
-    r"detente|ya estuvo)( pues| ya| ultron)?\W*$",
+    r"^\W*(no\W+)?((para|parate|espera|esperate|callate|silencio|(ya )?basta|cancela|"
+    r"dejalo|detente|ya estuvo)( pues| ya| ultron)?\b\W*){1,3}$",
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
 _ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
