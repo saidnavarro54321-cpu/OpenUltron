@@ -3,8 +3,8 @@
 from ultron.server import ultron_brain as b
 
 
-def test_default_is_omniroute(monkeypatch):
-    monkeypatch.delenv("ULTRON_PROVIDER", raising=False)
+def test_omniroute_when_asked_for(monkeypatch):
+    monkeypatch.setenv("ULTRON_PROVIDER", "omniroute")
     url, headers, model = b._endpoint(b.CLOUD_MODEL)
     assert url == f"{b.OMNIROUTE}/v1/chat/completions"
     assert headers == {} and model == b.CLOUD_MODEL
@@ -43,8 +43,8 @@ def test_nvidia_endpoint_maps_omniroute_alias_and_prefix(monkeypatch):
         b._endpoint("nvidia/nemotron-3.5-lightning-30b-a3b")[2]
         == "nvidia/nemotron-3.5-lightning-30b-a3b"
     )
-    # (d) With ULTRON_PROVIDER unset (OmniRoute), pass model through untouched.
-    monkeypatch.delenv("ULTRON_PROVIDER", raising=False)
+    # (d) With OmniRoute, pass model through untouched.
+    monkeypatch.setenv("ULTRON_PROVIDER", "omniroute")
     assert b._endpoint("ultron-free")[2] == "ultron-free"
     assert b._endpoint("nvidia/qwen/qwen4-35b-a3b")[2] == "nvidia/qwen/qwen4-35b-a3b"
     # (e) Another provider (openrouter) does NOT strip leading "nvidia/".

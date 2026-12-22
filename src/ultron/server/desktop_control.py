@@ -23,6 +23,8 @@ from typing import Any, NamedTuple
 
 import psutil
 
+from ultron.server import own_browser, risk_words
+
 TOOLS = [
     {
         "type": "function",
@@ -467,6 +469,44 @@ def _automated(pid: int) -> bool:
         return False
 
 
+def _off_limits(pid: int) -> bool:
+    """A browser signed in as the user, while Ultron keeps to its own profile. A
+    browser whose command line can't be read counts as the user's."""
+    if not own_browser.enabled():
+        return False
+    try:
+        proc = psutil.Process(pid)
+        name = proc.name()
+    except psutil.Error:
+        return False
+    try:
+        cmdline = proc.cmdline()
+    except psutil.Error:
+        cmdline = []
+    return own_browser.foreign(name, cmdline)
+
+
+def _exe(win: Any) -> str:
+    """The program behind a window, lower case, without .exe."""
+    try:
+        return psutil.Process(win.ProcessId).name().lower().removesuffix(".exe")
+    except (psutil.Error, AttributeError, TypeError, ValueError):
+        return ""
+
+
+def _is_terminal(win: Any) -> bool:
+    """A console window, or the Run box (Win+R)."""
+    return _exe(win) in risk_words.TERMINALS or (
+        getattr(win, "ClassName", "") == "#32770"
+        and (win.Name or "").strip().lower() in {"run", "ejecutar"}
+    )
+
+
+def _not_ours_to_use(win: Any) -> bool:
+    pid = getattr(win, "ProcessId", None)
+    return isinstance(pid, int) and _off_limits(pid)
+
+
 def _windows(exes: set[str]) -> list[int]:
     """The user's visible, not minimised windows of these programs (not Ultron's own)."""
     out: list[int] = []
@@ -484,7 +524,7 @@ def _windows(exes: set[str]) -> list[int]:
                 exe = psutil.Process(pid.value).name().lower().removesuffix(".exe")
             except psutil.Error:
                 return True
-            if exe in exes and not _automated(pid.value):
+            if exe in exes and not _automated(pid.value) and not _off_limits(pid.value):
                 out.append(hwnd)
         return True
 
@@ -517,8 +557,8 @@ def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
             except psutil.Error:
                 exes[pid.value] = ""
         exe = exes[pid.value]
-        if buf.value == "Ultron" or _automated(pid.value):
-            return True  # Ultron's own HUD window or its own browser, never "the user's Edge"
+        if buf.value == "Ultron" or _automated(pid.value) or _off_limits(pid.value):
+            return True  # Ultron's own HUD window, or a browser it must not touch
         # UWP apps (Calculator, Settings) live in an ApplicationFrameHost window
         # titled with the app's name, so the title match covers them.
         # The app itself beats a window that only mentions it in its title (a browser
@@ -812,7 +852,7 @@ def _point(win: Any, app: str, args: dict[str, Any]) -> Any:
         "double": bool(args.get("double")),
         "right": bool(args.get("right")),
     }
-    if _RISKY.search(target):
+    if risk_words.risky(target, _RISKY):
         return {
             "confirm": f"I'm about to click “{target}” in {win.Name}. That may delete, send, buy, "
             "install or change something. Say yes to click it, or cancel.",
@@ -877,7 +917,7 @@ def _enter_sends(win: Any) -> str:
     if f is None or f.ControlTypeName not in ("EditControl", "DocumentControl"):
         return ""
     name = (f.Name or "").strip()
-    if _SEARCH_BOX.search(name):
+    if risk_words.search_box(name, _SEARCH_BOX):
         return ""
     if win.ClassName == "Chrome_WidgetWin_1":  # a browser
         # The page itself has focus (its document is named after the page title):
@@ -889,7 +929,7 @@ def _enter_sends(win: Any) -> str:
         (
             e.name
             for e in _snapshot(win)
-            if e.type not in _TEXT_BOXES and _OUTBOUND.search(e.name)
+            if e.type not in _TEXT_BOXES and risk_words.outbound(e.name, _OUTBOUND)
         ),
         "",
     )
@@ -903,6 +943,20 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         app = str(args.get("app", "") or "")
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
+            target = _window(app)
+            if target is not None and _not_ours_to_use(target):
+                return own_browser.REFUSED
+            if (
+                target is not None
+                and set(combo.split("+")) & {"enter", "return"}
+                and _is_terminal(target)
+            ):
+                return {
+                    "confirm": f"I'm about to press {combo} in {target.Name}, which runs what's "
+                    "typed there. Say yes to press it, or cancel.",
+                    "action": "keys",
+                    "args": {"keys": combo, "app": app},
+                }
             if _risky_combo(combo):
                 return {
                     "confirm": f"I'm about to press {combo} in {app or 'the active window'}. That can close or delete "
@@ -926,6 +980,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         win = _window(app)
         if win is None:
             return f"I can't see a window for {app}. Is it open?"
+        if _not_ours_to_use(win):
+            return own_browser.REFUSED
 
         if name == "desktop_elements":
             shown = _SHOWN[win.NativeWindowHandle] = _elements(win)
@@ -956,7 +1012,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "right": bool(args.get("right")),
             }
             # A text box named "Post body" only takes typing; buttons and links act.
-            if ctrl.type not in _TEXT_BOXES and _RISKY.search(ctrl.name or target):
+            if ctrl.type not in _TEXT_BOXES and risk_words.risky(
+                ctrl.name or target, _RISKY
+            ):
                 return {
                     "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. That may delete, send, buy, install "
                     "or change something. Say yes to click it, or cancel.",
@@ -974,7 +1032,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 str(args.get("text", ""))[:2000],
                 str(args.get("field", "") or "").strip(),
             )
-            if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
+            if re.search(
+                r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I
+            ) or risk_words.secret_field(field):
                 return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
             if args.get("id") is not None:
                 ctrl, why = _numbered(win, args["id"])
@@ -1010,6 +1070,16 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     )
                     aim(el)
                     _glide(el.x, el.y)
+            if _is_terminal(win):
+                if risk_words.destructive_command(text):
+                    return "I won't type that command into a terminal: it can destroy data or run something hidden."
+                if "\n" in text or "\r" in text:
+                    return "I only type one line at a time into a terminal."
+                return {
+                    "confirm": f"I'm about to type this into {win.Name}: {text}. Say yes to type it, or cancel.",
+                    "action": "terminal_type",
+                    "args": {"text": text, "app": app, "hwnd": win.NativeWindowHandle},
+                }
             # A line break must not send a half-typed message: where Enter sends,
             # break lines with Shift+Enter (a new line in chats, X and comment boxes).
             newline = "shift+enter" if "\n" in text and _enter_sends(win) else "enter"
@@ -1024,6 +1094,16 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
     with auto.UIAutomationInitializerInThread():
         win = _window(args.get("app", ""))
+        if action == "terminal_type":  # only into the very window the yes was for
+            win = auto.ControlFromHandle(args["hwnd"])
+            if win is None or not _is_terminal(win):
+                return "That terminal is gone."
+            if not focus(win.NativeWindowHandle):
+                return f"Windows wouldn't let me focus {win.Name}."
+            type_text(args["text"])
+            return f"Typed into {win.Name}. It hasn't run: that needs Enter."
+        if win is not None and _not_ours_to_use(win):
+            return own_browser.REFUSED
         if action == "keys":
             if win is not None and not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."

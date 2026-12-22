@@ -117,12 +117,25 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 
 ## Privacy
 
+**This fork starts closed.** Each of these is off until you turn it on in `cloud-keys.env`:
+
+| Default | To change it |
+|---|---|
+| Only the local Ollama model answers; no request, screen text or picture goes to a cloud AI | `ULTRON_PROVIDER=omniroute` (or `gemini`, `claude`…) |
+| Websites open in Ultron's own browser profile; Pilot refuses the browser you are signed in to | `ULTRON_MY_BROWSER=1` |
+| Bug-bounty scanning is not offered | `ULTRON_ENABLE_BUGBOUNTY=1` |
+| Ultron can't change its own code | `ULTRON_SELF_DEV=1` |
+
+Not covered by "local": the spoken voice uses Microsoft's online voices unless you turn on **Private voice** in the tray menu, and mail, calendar, weather and web search still use their own services.
+
+Buttons that send, pay or delete ask first in Spanish, Portuguese, French and German too. In a terminal, every command and every Enter asks, and destructive commands are refused.
+
 - Everything listens on `127.0.0.1` only. Telemetry from upstream is switched off.
 - Your wake word, speech-to-text and voiceprint stay on your PC. Only the text of your request goes to the AI model you chose, and the voice assistant can run fully local.
 - API keys, one-time codes and card numbers are scrubbed before anything reaches a cloud model.
 - "What's on my screen" uses a **local** vision model; those screenshots never leave your PC.
 - When you ask about your mail, calendar or the web, that text goes to the model you chose, like any request.
-- Pilot's driver is a free cloud model by default; you can point `ULTRON_PILOT_MODEL` at another one. Pilot sends the AI the **names** of the buttons on screen. Only to click an icon with no name does it send one picture of that one window to a free cloud vision model, never while a password field is showing, and Ultron doesn't log the picture. That model provider's own policy applies.
+- With OmniRoute on, Pilot's driver is a free cloud model; you can point `ULTRON_PILOT_MODEL` at another one. Pilot then sends the AI the **names** of the buttons on screen. Only to click an icon with no name does it send one picture of that one window to a free cloud vision model, never while a password field is showing, and Ultron doesn't log the picture. That model provider's own policy applies.
 
 Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnerability? Please open a private security advisory instead of a public issue.
 
@@ -183,7 +196,7 @@ Drop `--group desktop-native` if you do not have Rust installed; everything stil
 
 Want a different local model? Pull it and set `OMNIROUTE_LOCAL_FALLBACK=<model>` (step 5). The same model is used for "what's on my screen" unless you set `ULTRON_VISION_MODEL`.
 
-**Fully offline?** Skip steps 3–4. Ultron answers from Ollama whenever OmniRoute is unreachable. Expect slower replies (≈2–3 s to first word on a mid-range GPU vs. under 1 s on the cloud).
+**Local only is the default.** Skip steps 3–4 unless you want a cloud model. Expect slower replies (≈2–3 s to first word on a mid-range GPU vs. under 1 s on the cloud).
 
 ## 3. Free NVIDIA Nemotron API key
 
@@ -200,7 +213,7 @@ NVIDIA hosts Nemotron models for free (rate-limited) on its developer API.
 
 ## 4. OmniRoute (free model router)
 
-OmniRoute is a local OpenAI-compatible gateway. Ultron sends every chat to it, and it tries your free models in order, falling back automatically.
+OmniRoute is a local OpenAI-compatible gateway. Turn it on with `ULTRON_PROVIDER=omniroute` in your keys file (step 5). Ultron then sends every chat to it, and it tries your free models in order, falling back automatically.
 
 1. Install and start it:
 

@@ -16,7 +16,6 @@ import re
 import shutil
 import sys
 import time
-import webbrowser
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -24,6 +23,7 @@ from urllib.parse import quote_plus, urlparse
 import psutil
 
 from ultron.core.utils import open_path
+from ultron.server import own_browser
 
 _MAC = sys.platform == "darwin"
 
@@ -196,6 +196,20 @@ _ALIASES = {
     "control panel": "control",
 }
 
+_BROWSER_NAMES = {
+    "browser",
+    "web",
+    "internet",
+    "edge",
+    "microsoft edge",
+    "chrome",
+    "google chrome",
+    "brave",
+    "firefox",
+    "opera",
+    "vivaldi",
+}
+
 
 # -- helpers -------------------------------------------------------------------
 
@@ -317,6 +331,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         key = re.sub(
             r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
         ).strip()
+        if own_browser.enabled() and key in _BROWSER_NAMES:
+            own_browser.open_url("about:blank")  # Ultron's profile, not the user's
+            return "Opened Ultron's own browser."
         # Already open? Bring it forward rather than start one more copy each time.
         if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
             hwnd := _running(key)
@@ -351,7 +368,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return "Nothing to open."
         looks_url = "." in raw.split()[0] and " " not in raw
         if not looks_url:
-            webbrowser.open(f"https://www.google.com/search?q={quote_plus(raw)}")
+            own_browser.open_url(f"https://www.google.com/search?q={quote_plus(raw)}")
             return f"Searching Google for {raw}."
         url = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
         host = (urlparse(url).hostname or "").lower()
@@ -370,7 +387,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "desktop_click with app 'Edge' to read or click on it."
             )
         if base.split(".")[0] in said.lower() or base in said.lower():
-            webbrowser.open(url)
+            own_browser.open_url(url)
             _OPENED[base] = time.monotonic()
             return f"Opened {host}."
         # Not named by the user: could be injected (data exfiltration via URL).
@@ -457,7 +474,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run a user-approved action prepared by run()."""
     if action == "open_url":
-        webbrowser.open(args["url"])
+        own_browser.open_url(args["url"])
         return f"Opened {urlparse(args['url']).hostname}."
 
     if action == "close_app":

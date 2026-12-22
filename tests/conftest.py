@@ -405,3 +405,22 @@ def _reset_omniroute_cooldown():
     mod = sys.modules.get("ultron.server.ultron_brain")
     if mod is not None:
         mod._OMNIROUTE_DOWN_UNTIL = 0.0
+
+
+@pytest.fixture(autouse=True)
+def _cloud_and_own_browser_for_older_tests():
+    """Ultron starts with only the local model and its own browser profile. Most tests
+    are about the cloud path and the user's browser, so they opt in here; the tests of
+    the defaults (test_safe_defaults.py) clear these. Not via monkeypatch: some
+    fixtures call monkeypatch.undo() mid-test."""
+    import os
+
+    want = {"ULTRON_PROVIDER": "omniroute", "ULTRON_MY_BROWSER": "1"}
+    old = {k: os.environ.get(k) for k in want}
+    os.environ.update(want)
+    yield
+    for k, v in old.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v

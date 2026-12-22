@@ -75,10 +75,20 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
-def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
-    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
+def local_only() -> bool:
+    """Only the model on this PC, unless ULTRON_PROVIDER names a cloud on purpose
+    ("omniroute" or one of PROVIDERS). A misspelt name stays local too."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name not in PROVIDERS:
+    return name != "omniroute" and name not in PROVIDERS
+
+
+def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
+    """(chat URL, headers, model): local Ollama, OmniRoute, or ULTRON_PROVIDER's."""
+    if local_only():
+        headers = {"Authorization": "Bearer local"}  # Ollama ignores it
+        return f"{LOCAL_URL}/v1/chat/completions", headers, LOCAL_MODEL
+    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "omniroute":
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         return f"{OMNIROUTE}/v1/chat/completions", headers, model
@@ -103,10 +113,15 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?|"
+    r"s[ií]|dale|adelante|confirmo|hazlo|env[ií]al[oa])\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
+_NO = re.compile(
+    r"^\s*(no|nope|nah|cancel|cancela(r|lo)?|det[eé]n(te|lo)?|stop|don'?t|mat|"
+    r"nahi|rehne do)\b",
+    re.I,
+)
 _YES_AND = re.compile(
     r"^\s*(yes|yeah|yep|ok(ay)?|sure|go ahead|haan?)\b[\s,.!]*(.*)$", re.I
 )
@@ -486,7 +501,7 @@ _GUARD_BUGBOUNTY = (
     "asks the user first), bugbounty_findings and bugbounty_report. Only ever test hosts the user put in scope; "
     "the tools refuse anything out of scope, and you never submit a report automatically. "
 )
-_GUARD_OUTRO = (
+_GUARD_SELF_DEV = (
     "You can change your own code: when the user wants something added, changed or fixed in "
     "Ultron itself (a button, the desktop app, the HUD, your voice, your tools, how you behave), "
     "call self_dev action=start with their request; never say you can't change yourself. "
@@ -494,7 +509,10 @@ _GUARD_OUTRO = (
     "already follows ponytail and the Karpathy guidelines (minimal, surgical). After a "
     "self_dev call, say what it returned in one or two sentences: no other offers, and "
     "never claim you did something no tool did. "
-    "self_dev also runs your self test (action=test) and a PC + Ultron health check "
+)
+_GUARD_NO_SELF_DEV = "You can't change your own code: that is switched off. "
+_GUARD_OUTRO = (
+    "self_dev runs your self test (action=test) and a PC + Ultron health check "
     "(action=syscheck). To restart yourself the user says 'restart yourself'. "
     "Use them to actually do what the user asks, doing every step the user listed in order "
     "(e.g. 'open X and press F12' = browser_open X, then browser_devtools once). "
@@ -513,18 +531,23 @@ _GUARD_OUTRO = (
 )
 
 
-def _env_disabled(name: str) -> bool:
+def _env_on(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def desktop_control_enabled() -> bool:  # Windows only (UI Automation)
-    return sys.platform == "win32" and not _env_disabled(
-        "ULTRON_DISABLE_DESKTOP_CONTROL"
-    )
+    return sys.platform == "win32" and not _env_on("ULTRON_DISABLE_DESKTOP_CONTROL")
 
 
 def _bugbounty_enabled() -> bool:
-    return not _env_disabled("ULTRON_DISABLE_BUGBOUNTY")
+    """Security scanning is off unless the user asks for it (ULTRON_ENABLE_BUGBOUNTY=1)."""
+    return _env_on("ULTRON_ENABLE_BUGBOUNTY") and not _env_on(
+        "ULTRON_DISABLE_BUGBOUNTY"
+    )
+
+
+def _self_dev_enabled() -> bool:
+    return os.environ.get("ULTRON_SELF_DEV") == "1"
 
 
 def _guard_prompt() -> str:
@@ -533,6 +556,7 @@ def _guard_prompt() -> str:
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
+        + (_GUARD_SELF_DEV if _self_dev_enabled() else _GUARD_NO_SELF_DEV)
         + _GUARD_OUTRO
     )
 
@@ -589,14 +613,40 @@ _STARTED = time.time()
 _OMNIROUTE_DOWN_UNTIL = 0.0
 
 
-def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
+def _ollama_message(m: dict[str, Any]) -> dict[str, Any]:
+    """An OpenAI-style message as Ollama's own API takes it: call arguments as an object."""
+    out: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
+    calls = []
+    for call in m.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        calls.append({"function": {"name": fn.get("name", ""), "arguments": args}})
+    if calls:
+        out["tool_calls"] = calls
+    return out
+
+
+def _local_payload(
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     return {
         "model": LOCAL_MODEL,
-        "messages": [
+        "messages": [_ollama_message(m) for m in messages]
+        if tools
+        else [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in messages
             if m.get("role") != "tool"
         ],
+        **({"tools": tools} if tools else {}),
         "stream": stream,
         # Qwen3.5 spends 20-30s thinking silently on CPU unless think=False;
         # native /api/chat also honors num_ctx and num_predict.
@@ -631,15 +681,19 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return {"role": "assistant", "content": content}
 
 
-def _local_stream(messages: list[dict[str, Any]]):
+def _local_stream(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
     content, t = "", time.time()
+    calls: list[dict[str, Any]] = []
     marked = False
     with httpx.stream(
         "POST",
         f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=True),
-        timeout=httpx.Timeout(120, connect=2.0, read=60),
+        json=_local_payload(messages, stream=True, tools=tools),
+        # With the tools the prompt is long: a PC with no GPU reads it for minutes.
+        timeout=httpx.Timeout(120, connect=2.0, read=300 if tools else 60),
     ) as r:
         r.raise_for_status()
         for line in r.iter_lines():
@@ -649,7 +703,20 @@ def _local_stream(messages: list[dict[str, Any]]):
                 chunk = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            delta = (chunk.get("message") or {}).get("content") or ""
+            message = chunk.get("message") or {}
+            for tc in message.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                calls.append(
+                    {
+                        "id": tc.get("id") or f"local_{len(calls)}",
+                        "type": "function",
+                        "function": {
+                            "name": fn.get("name") or "",
+                            "arguments": json.dumps(fn.get("arguments") or {}),
+                        },
+                    }
+                )
+            delta = message.get("content") or ""
             if delta:
                 if not marked:
                     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
@@ -660,12 +727,17 @@ def _local_stream(messages: list[dict[str, Any]]):
                 break
     if not marked:
         _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-    return {"role": "assistant", "content": content}
+    out: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls:
+        out["tool_calls"] = calls
+    return out
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
+    if local_only():
+        return _local(messages)
     url, headers, model = _endpoint(CLOUD_MODEL)
     if _skip_dead_omniroute(url, headers):
         return _local(messages)
@@ -707,6 +779,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
     global _OMNIROUTE_DOWN_UNTIL
+    if local_only():
+        return (yield from _local_stream(messages, _tools(own_browser)))
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
         return (yield from _local_stream(messages))
@@ -818,7 +892,7 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
     if (
         name == "self_dev"
         and args.get("action") in ("start", "go", "apply", "note")
-        and os.environ.get("ULTRON_SELF_DEV") != "1"
+        and not _self_dev_enabled()
     ):  # experimental: Ultron changing its own code is opt-in
         return (
             "Changing my own code is switched off in this version. It's experimental; "

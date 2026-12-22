@@ -23,6 +23,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ultron.core.paths import get_config_dir
+from ultron.server import risk_words
 
 PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
 
@@ -369,7 +370,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("text", "")).strip()[:100]
         if not target:
             return "What should I click?"
-        if _RISKY_CLICK.search(target):
+        if risk_words.risky(target, _RISKY_CLICK):
             return {
                 "confirm": f"I'm about to click “{target}” in the Ultron browser. That may buy, send, submit or "
                 "change something. Say yes to click it, or cancel.",

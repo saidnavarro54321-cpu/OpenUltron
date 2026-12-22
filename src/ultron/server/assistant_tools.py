@@ -27,7 +27,6 @@ import shutil
 import subprocess
 import threading
 import time
-import webbrowser
 from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -706,7 +705,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "https://calendar.google.com/calendar/render?action=TEMPLATE"
             f"&text={quote(title)}&dates={start:{fmt}}/{end:{fmt}}"
         )
-        webbrowser.open(url)
+        from ultron.server import own_browser
+
+        own_browser.open_url(url)
         return f"I've opened '{title}' for {_nice(start)} in Google Calendar. Ask the user to click Save there."
 
     if name == "morning_brief":
