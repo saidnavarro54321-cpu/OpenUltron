@@ -39,6 +39,7 @@ import tomllib
 from ultron import spanish
 from ultron.core.paths import get_config_dir
 from ultron.core.utils import open_path
+from ultron.server import linux_pc
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -542,11 +543,15 @@ _RISKY_EXT = {
 _LAST_FILES: list[Path] = []
 
 
+def _user_dir(name: str) -> Path:
+    return linux_pc.user_dir(_HOME, name) if linux_pc.LINUX else _HOME / name
+
+
 def _roots(folder: str | None) -> list[Path]:
     names = [
         f for f in _FOLDERS if folder and f.lower() == folder.strip().lower()
     ] or _FOLDERS
-    roots = [_HOME / n for n in names]
+    roots = [_user_dir(n) for n in names]
     roots += [p / n for p in _HOME.glob("OneDrive*") for n in names]
     return [r for r in roots if r.is_dir()]
 
@@ -594,6 +599,8 @@ def _show(p: Path) -> str:
 
 
 def _clipboard() -> str:
+    if linux_pc.LINUX:
+        return linux_pc.clipboard().strip()
     r = subprocess.run(
         [
             "powershell",
@@ -766,6 +773,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
+        if linux_pc.LINUX:
+            return linux_pc.media(action, int(args.get("level") or 0))
         if action == "set_volume":
             level = max(0, min(int(args.get("level") or 0), 100))
             _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
@@ -781,6 +790,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "set_brightness":
         level = max(0, min(int(args.get("level") or 0), 100))
+        if linux_pc.LINUX:
+            return linux_pc.brightness(level)
         r = subprocess.run(
             [
                 "powershell",
@@ -862,7 +873,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 
     if name == "lock_pc":
-        ctypes.windll.user32.LockWorkStation()
+        if linux_pc.LINUX:
+            linux_pc.lock()
+        else:
+            ctypes.windll.user32.LockWorkStation()
         return "PC locked."
 
     if name == "power":
@@ -890,11 +904,14 @@ def execute(action: str, args: dict[str, Any]) -> str:
         return f"Opened {Path(args['path']).name}."
     if action == "move_file":
         src = Path(args["path"])
-        dest = _HOME / args["to"] / src.name
+        dest = _user_dir(args["to"]) / src.name
         if dest.exists():
             return f"{dest.name} already exists in {args['to']}; I didn't overwrite it."
         shutil.move(str(src), str(dest))
         return f"Moved {src.name} to {args['to']}."
+    if action == "power" and linux_pc.LINUX:
+        linux_pc.power(args["action"])
+        return f"Okay, {args['action']} now."
     if action == "power":
         cmd = {
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],

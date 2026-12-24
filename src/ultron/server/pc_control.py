@@ -23,9 +23,10 @@ from urllib.parse import quote_plus, urlparse
 import psutil
 
 from ultron.core.utils import open_path
-from ultron.server import own_browser
+from ultron.server import linux_pc, own_browser
 
 _MAC = sys.platform == "darwin"
+_LINUX = linux_pc.LINUX
 
 # site -> when open_website last opened it. ponytail: time only; a tab closed
 # within 3 minutes is "still open" until then.
@@ -236,7 +237,9 @@ def _app_dirs() -> list[Path]:
 
 
 def _start_menu_shortcuts() -> dict[str, Path]:
-    """App name -> what opens it: Start Menu shortcuts on Windows, installed apps on macOS."""
+    """App name -> what opens it: Start Menu shortcuts on Windows, installed apps elsewhere."""
+    if _LINUX:
+        return linux_pc.apps()
     if _MAC:
         # One level only: an .app bundle nests its own helper apps.
         found: dict[str, Path] = {}
@@ -264,10 +267,14 @@ def _match_processes(name: str) -> list[psutil.Process]:
     want = name.lower().strip().removesuffix(".exe")
     exe_targets = {k for k, v in _NAMES.items() if want in v.lower() or want == k}
     exe_targets.add(_ALIASES.get(want, want))
+    if _LINUX and (launcher := linux_pc.find(want)):
+        exe_targets.add(linux_pc.program(launcher))
     procs = []
     for p in psutil.process_iter(["name", "username"]):
         exe = (p.info["name"] or "").lower().removesuffix(".exe")
         if exe in _PROTECTED or not p.info.get("username"):
+            continue
+        if _LINUX and linux_pc.PROTECTED.match(exe):
             continue
         if exe in exe_targets or (len(want) >= 4 and want in exe):
             procs.append(p)
@@ -289,8 +296,12 @@ def _dir_size(path: Path, older_than: float) -> tuple[int, int]:
 
 
 def _temp_dirs() -> list[Path]:
-    dirs = [Path(os.environ.get("TEMP", "")), Path(r"C:\Windows\Temp")]
-    return [d for d in dict.fromkeys(dirs) if str(d) and d.exists()]
+    # Windows only: with no TEMP, Path("") is the current folder, Ultron's own files.
+    # Linux and macOS empty their temp folders themselves.
+    if sys.platform != "win32":
+        return []
+    dirs = [os.environ.get("TEMP", ""), r"C:\Windows\Temp"]
+    return [Path(d) for d in dict.fromkeys(dirs) if d and Path(d).exists()]
 
 
 _RUN_KEYS = [
@@ -301,6 +312,8 @@ _APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved
 
 
 def _startup_entries() -> list[dict[str, Any]]:
+    if _LINUX:
+        return linux_pc.startup_entries()
     import winreg
 
     out = []
@@ -353,6 +366,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
             focus(hwnd)
             return f"{target} was already open; I brought it to the front."
+        if _LINUX:
+            launcher = linux_pc.find(key)
+            if launcher is None:
+                return f"I couldn't find an app called {target} on this PC."
+            linux_pc.launch(launcher)
+            return f"Opened {target}."
         if key in _ALIASES and not _MAC:  # the list holds Windows targets
             open_path(_ALIASES[key])  # a fixed allow-list target
             return f"Opened {target}."
@@ -409,7 +428,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "system_status":
-        disk = shutil.disk_usage("C:\\")
+        disk = shutil.disk_usage("C:\\" if sys.platform == "win32" else Path.home())
         mem = psutil.virtual_memory()
         # ponytail: rank by memory only; timing CPU per process took ~10 s on
         # this laptop. Overall CPU % is still reported.
@@ -425,8 +444,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "cpu_pct": psutil.cpu_percent(0.3),
             "ram_used_pct": mem.percent,
             "ram_free_gb": round(mem.available / 2**30, 1),
-            "disk_c_free_gb": round(disk.free / 2**30, 1),
-            "disk_c_used_pct": round(disk.used / disk.total * 100),
+            "disk_free_gb": round(disk.free / 2**30, 1),
+            "disk_used_pct": round(disk.used / disk.total * 100),
             "top_apps_by_memory": [{"app": n, "ram_mb": round(m)} for n, m in top],
         }
 
@@ -459,7 +478,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "startup_apps":
-        return {"startup_apps": _startup_entries()}
+        return {
+            "startup_apps": [
+                {k: v for k, v in e.items() if k != "file"} for e in _startup_entries()
+            ]
+        }
 
     if name == "set_startup_app":
         target = str(args.get("name", "")).strip().lower()
@@ -474,9 +497,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return f"{hit['name']} is set for all users; changing it needs administrator rights, so use Task Manager > Startup apps."
         verb = "enable" if enable else "disable"
         return {
-            "confirm": f"I'm about to {verb} {hit['name']} starting with Windows. Say yes to confirm, or cancel.",
+            "confirm": f"I'm about to {verb} {hit['name']} starting with {'the PC' if _LINUX else 'Windows'}. Say yes to confirm, or cancel.",
             "action": "set_startup",
-            "args": {"name": hit["name"], "enabled": enable},
+            "args": {
+                "name": hit["name"],
+                "enabled": enable,
+                **({"file": hit["file"]} if _LINUX else {}),
+            },
         }
 
     return f"Unknown PC tool {name}"
@@ -518,6 +545,10 @@ def execute(action: str, args: dict[str, Any]) -> str:
                     except OSError:
                         pass  # in use or protected: skip
         return f"Done. Deleted {deleted} temp files and freed about {freed / 2**20:.0f} MB. Files in use were skipped."
+
+    if action == "set_startup" and _LINUX:
+        linux_pc.set_startup(args["file"], args["enabled"])
+        return f"{args['name']} will {'now' if args['enabled'] else 'no longer'} start with the PC."
 
     if action == "set_startup":
         import winreg

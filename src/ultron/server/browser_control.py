@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 import queue
 import re
+import shutil
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -30,6 +32,11 @@ PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
 
 def _browser_binary() -> dict[str, str]:
     """Edge if installed, else Brave (same engine). Ultron keeps its own profile."""
+    if sys.platform == "linux":
+        for name in ("google-chrome-stable", "microsoft-edge-stable", "brave-browser"):
+            if found := shutil.which(name):
+                return {"executable_path": found}
+        return {}  # Playwright's own Chromium, which the installer downloads
     roots = [
         root
         for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
