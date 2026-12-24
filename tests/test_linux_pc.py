@@ -196,7 +196,8 @@ echo "$(basename "$0") $*" >> "$LOG"
 case "$(basename "$0") $*" in
     "sudo "*|"npm "*|"playwright "*) ;;
     "ollama pull"*) exit ${OLLAMA_PULL:-0} ;;
-    "uv sync"*) mkdir -p .venv/bin; cp "$0" .venv/bin/ultron; cp "$0" .venv/bin/playwright ;;
+    "uv sync"*) mkdir -p .venv/bin
+        cp "$0" .venv/bin/ultron; cp "$0" .venv/bin/playwright ;;
     "ultron init"*) mkdir -p ~/.openjarvis; echo nueva > ~/.openjarvis/config.toml ;;
 esac
 """
