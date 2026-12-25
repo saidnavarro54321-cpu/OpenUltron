@@ -46,7 +46,7 @@ KEYS = HOME_DIR / "cloud-keys.env"
 SETTINGS = HOME_DIR / "desktop.json"
 API = "http://127.0.0.1:8000"
 HUD_PORT = 5173  # ensure_services moves API/HUD to free ports if other apps hold these
-HUD = "http://localhost:5173/ultron"  # vite binds IPv6 localhost; 127.0.0.1 gives a network error
+HUD = "http://localhost:5173/ultron"
 SR = 16000
 CHUNK = 1280  # 80 ms, openWakeWord's frame size
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -150,11 +150,20 @@ def _is_ultron(port: int) -> bool:
         return False
 
 
+def _panel_built() -> bool:
+    """`npm run build` was run, so Ultron's own server shows the HUD: no Node needed."""
+    return (ROOT / "src/ultron/server/static/index.html").is_file()
+
+
+def _hud_url(port: int) -> str:
+    # The server listens on 127.0.0.1; vite only on IPv6 localhost.
+    return f"http://{'127.0.0.1' if _panel_built() else 'localhost'}:{port}"
+
+
 def _is_hud(port: int) -> bool:
     try:
         return (
-            "<title>Ultron</title>"
-            in httpx.get(f"http://localhost:{port}/", timeout=2).text
+            "<title>Ultron</title>" in httpx.get(f"{_hud_url(port)}/", timeout=2).text
         )
     except httpx.HTTPError:
         return False
@@ -172,6 +181,14 @@ def _pick_port(first: int, ours, env: str) -> int:
 
 def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
+
+
+def _hud_ports() -> list[int]:
+    """Where to look for the HUD's page."""
+    if _panel_built():
+        return [_api_port()]
+    env = os.environ.get("ULTRON_HUD_PORT", "")
+    return [int(env)] if env.isdigit() else list(range(5173, 5183))
 
 
 def _uses_local_omniroute() -> bool:
@@ -205,30 +222,35 @@ def ensure_services() -> None:
         )
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
+    if _panel_built():  # the server refuses pages from any port but the one named here
+        os.environ["ULTRON_HUD_PORT"] = str(port)
     HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
-    HUD = f"http://localhost:{HUD_PORT}/ultron"
-    if (port, HUD_PORT) != (8000, 5173):
+    HUD = f"{_hud_url(HUD_PORT)}/ultron"
+    if port != 8000 or HUD_PORT not in (5173, port):
         log.info(
             "Default ports are used by another app; Ultron uses API %d, HUD %d",
             port,
             HUD_PORT,
         )
+
     # The server runs straight from Ultron's own Python: `ultron gui` would start it
     # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
     # alone goes through `ultron gui --no-server`.
-    if not _port_open(port):
+    def serve() -> subprocess.Popen:
         log.info("Starting Ultron server")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
-                + ["serve", "--port", str(port)],
-                cwd=ROOT,
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
-            )
+        proc = subprocess.Popen(
+            [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
+            + ["serve", "--port", str(port)],
+            cwd=ROOT,
+            stdout=out,
+            stderr=out,
+            creationflags=NOWIN,
         )
-    if not _is_hud(HUD_PORT):
+        _CHILDREN.append(proc)
+        return proc
+
+    server = None if _port_open(port) else serve()
+    if HUD_PORT != port and not _is_hud(HUD_PORT):
         log.info("Starting Ultron HUD")
         _CHILDREN.append(
             subprocess.Popen(
@@ -254,6 +276,11 @@ def ensure_services() -> None:
         if (not _uses_local_omniroute() or _port_open(20128)) and _port_open(port):
             return
         time.sleep(1)
+        # It quits when Ollama isn't up yet, as right after Windows starts.
+        if server is not None and server.poll() is not None:
+            time.sleep(5)
+            _CHILDREN.remove(server)
+            server = serve()
     log.warning("Services did not come up in time")
 
 
@@ -902,11 +929,9 @@ def open_hud() -> None:
             # the default port, so check the page itself, not just that the port is open.
             url = HUD
             for _ in range(120):
-                env = os.environ.get("ULTRON_HUD_PORT", "")
-                ports = [int(env)] if env.isdigit() else range(5173, 5183)
-                port = next((p for p in ports if _is_hud(p)), None)
+                port = next((p for p in _hud_ports() if _is_hud(p)), None)
                 if port:
-                    url = f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
+                    url = f"{_hud_url(port)}/ultron?app=1"  # app=1: the page can float
                     break
                 time.sleep(1)
             if _focus_hud():
