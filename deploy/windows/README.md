@@ -1,4 +1,46 @@
-# Ultron on native Windows
+# Ultron en Windows
+
+Para Windows 10 u 11. No borra nada y no hace falta ser administrador.
+
+## Instalar
+
+Abre **PowerShell** y pega esto:
+
+```powershell
+irm https://raw.githubusercontent.com/saidnavarro54321-cpu/OpenUltron/claude/confident-cori-ka4txr/deploy/windows/instalar-ultron.ps1 | iex
+```
+
+La primera vez baja unos 5 GB, casi todo Ollama y el modelo. Al final dice **LISTO** y
+abre Ultron. Si dice **SE DETUVO**, pega la misma línea otra vez: sigue donde quedó. La
+misma línea también lo actualiza.
+
+Trae su propio uv, Python y Node, así que los que ya usan n8n u otros programas quedan
+igual. Solo instala git y Ollama si faltan.
+
+## Usar
+
+Se enciende solo con Windows: es el orbe flotante y el icono junto al reloj. Para ver el
+panel, abre **Ultron** en el escritorio. Con clic derecho en el icono:
+
+| Opción | Para qué |
+|---|---|
+| `Microphone` | Elegir el micrófono |
+| `Listening ("Ultron")` | Que responda al decir "Ultron" |
+| `Start with Windows` | Que se encienda solo o no |
+| `Quit Ultron` | Apagarlo |
+
+Si algo falla, los avisos están en `desktop.log` y `desktop-services.log`, dentro de
+`%USERPROFILE%\.openjarvis`. Las claves opcionales van ahí, en `cloud-keys.env`, nunca en
+el repo.
+
+## Quitar
+
+Desmarca `Start with Windows`, elige `Quit Ultron` y borra las carpetas
+`%USERPROFILE%\OpenUltron` y `%LOCALAPPDATA%\Ultron` y el icono del escritorio.
+
+---
+
+# Upstream installer (English)
 
 Phase-1 of the native-Windows-support RFC (#298). Mirrors the Linux
 (`deploy/systemd/`) and macOS (`deploy/launchd/`) deployments — but for

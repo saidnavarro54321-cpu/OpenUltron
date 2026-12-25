@@ -8,9 +8,10 @@ ultron_desktop = pytest.importorskip("ultron.ultron_desktop")
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (None, "en"),
-        ("", "en"),
-        ("   ", "en"),
+        (None, ""),  # told apart by ear
+        ("", ""),
+        ("   ", ""),
+        ("en", "en"),
         ("pt", "pt"),
         (" PT ", "pt"),
         ("es", "es"),

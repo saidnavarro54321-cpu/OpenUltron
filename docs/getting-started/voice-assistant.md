@@ -75,7 +75,7 @@ uv run ultron init --engine ollama --no-download --no-analytics --force
 
 ## 4. Optional: configure OmniRoute free cloud routing
 
-If you want faster cloud responses with automatic local Ollama fallback:
+Ultron uses only the local model unless you set `ULTRON_PROVIDER`. If you want faster cloud responses with automatic local Ollama fallback:
 
 1. Install OmniRoute and bind it to loopback only (`127.0.0.1:20128`):
 
@@ -88,6 +88,7 @@ If you want faster cloud responses with automatic local Ollama fallback:
 3. Create `~/.openjarvis/cloud-keys.env` (Windows: `%USERPROFILE%\.openjarvis\cloud-keys.env`) outside the repository:
 
    ```ini
+   ULTRON_PROVIDER=omniroute
    NVIDIA_API_KEY=nvapi-xxxxxxxx
    OPENROUTER_API_KEY=sk-or-xxxxxxxx
    OMNIROUTE_LOCAL_FALLBACK=qwen3.5:2b

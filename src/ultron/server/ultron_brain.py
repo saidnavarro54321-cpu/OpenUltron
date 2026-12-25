@@ -29,7 +29,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ultron import spanish
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
+from ultron.server import own_browser
 from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
@@ -75,10 +77,20 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
-def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
-    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
+def local_only() -> bool:
+    """Only the model on this PC, unless ULTRON_PROVIDER names a cloud on purpose
+    ("omniroute" or one of PROVIDERS). A misspelt name stays local too."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name not in PROVIDERS:
+    return name != "omniroute" and name not in PROVIDERS
+
+
+def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
+    """(chat URL, headers, model): local Ollama, OmniRoute, or ULTRON_PROVIDER's."""
+    if local_only():
+        headers = {"Authorization": "Bearer local"}  # Ollama ignores it
+        return f"{LOCAL_URL}/v1/chat/completions", headers, LOCAL_MODEL
+    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "omniroute":
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         return f"{OMNIROUTE}/v1/chat/completions", headers, model
@@ -103,17 +115,31 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"haan?|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
+_NO = re.compile(
+    r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b",
+    re.I,
+)
 _YES_AND = re.compile(
     r"^\s*(yes|yeah|yep|ok(ay)?|sure|go ahead|haan?)\b[\s,.!]*(.*)$", re.I
 )
 _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set(
-    "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non".split()
+    (
+        "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non "
+        "para pare espera esperate cancela mejor todavia aun nunca pero"
+    ).split()
 )
+
+
+def _says_yes(said: str) -> bool:
+    return _YES.match(said) is not None or spanish.yes(said)
+
+
+def _says_no(said: str) -> bool:
+    return _NO.match(said) is not None or spanish.no(said)
 
 
 def _restates(said: str, question: str) -> bool:
@@ -183,7 +209,7 @@ def _unverified_spoken_reply(
         "",
     )
     # Only what _approved would act on: a yes, or a yes restating a PC action.
-    runs = _YES.match(last) or (
+    runs = _says_yes(last) or (
         draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
     )
     if not voice_id.active() or not runs:
@@ -475,6 +501,11 @@ _GUARD_DESKTOP = (
     "screen before looking with desktop_elements in this turn. If what the user named isn't "
     "there, say so in one sentence and stop: don't press keys, go back or search to hunt for it. "
 )
+_GUARD_OWN_PROFILE = (
+    "Websites open in Ultron's own Edge profile, not the user's: the window you can use is that one. "
+    "The user's own browser is off limits; if a site there needs an account, ask the user to sign in "
+    "themselves in Ultron's profile. "
+)
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
@@ -486,7 +517,7 @@ _GUARD_BUGBOUNTY = (
     "asks the user first), bugbounty_findings and bugbounty_report. Only ever test hosts the user put in scope; "
     "the tools refuse anything out of scope, and you never submit a report automatically. "
 )
-_GUARD_OUTRO = (
+_GUARD_SELF_DEV = (
     "You can change your own code: when the user wants something added, changed or fixed in "
     "Ultron itself (a button, the desktop app, the HUD, your voice, your tools, how you behave), "
     "call self_dev action=start with their request; never say you can't change yourself. "
@@ -494,7 +525,10 @@ _GUARD_OUTRO = (
     "already follows ponytail and the Karpathy guidelines (minimal, surgical). After a "
     "self_dev call, say what it returned in one or two sentences: no other offers, and "
     "never claim you did something no tool did. "
-    "self_dev also runs your self test (action=test) and a PC + Ultron health check "
+)
+_GUARD_NO_SELF_DEV = "You can't change your own code: that is switched off. "
+_GUARD_OUTRO = (
+    "self_dev runs your self test (action=test) and a PC + Ultron health check "
     "(action=syscheck). To restart yourself the user says 'restart yourself'. "
     "Use them to actually do what the user asks, doing every step the user listed in order "
     "(e.g. 'open X and press F12' = browser_open X, then browser_devtools once). "
@@ -513,26 +547,33 @@ _GUARD_OUTRO = (
 )
 
 
-def _env_disabled(name: str) -> bool:
+def _env_on(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def desktop_control_enabled() -> bool:  # Windows only (UI Automation)
-    return sys.platform == "win32" and not _env_disabled(
-        "ULTRON_DISABLE_DESKTOP_CONTROL"
-    )
+    return sys.platform == "win32" and not _env_on("ULTRON_DISABLE_DESKTOP_CONTROL")
 
 
 def _bugbounty_enabled() -> bool:
-    return not _env_disabled("ULTRON_DISABLE_BUGBOUNTY")
+    """Security scanning is off unless the user asks for it (ULTRON_ENABLE_BUGBOUNTY=1)."""
+    return _env_on("ULTRON_ENABLE_BUGBOUNTY") and not _env_on(
+        "ULTRON_DISABLE_BUGBOUNTY"
+    )
+
+
+def _self_dev_enabled() -> bool:
+    return os.environ.get("ULTRON_SELF_DEV") == "1"
 
 
 def _guard_prompt() -> str:
     return (
         _GUARD_INTRO
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
+        + (_GUARD_OWN_PROFILE if own_browser.enabled() else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
+        + (_GUARD_SELF_DEV if _self_dev_enabled() else _GUARD_NO_SELF_DEV)
         + _GUARD_OUTRO
     )
 
@@ -589,14 +630,40 @@ _STARTED = time.time()
 _OMNIROUTE_DOWN_UNTIL = 0.0
 
 
-def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
+def _ollama_message(m: dict[str, Any]) -> dict[str, Any]:
+    """An OpenAI-style message as Ollama's own API takes it: call arguments as an object."""
+    out: dict[str, Any] = {"role": m["role"], "content": m.get("content") or ""}
+    calls = []
+    for call in m.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        calls.append({"function": {"name": fn.get("name", ""), "arguments": args}})
+    if calls:
+        out["tool_calls"] = calls
+    return out
+
+
+def _local_payload(
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     return {
         "model": LOCAL_MODEL,
-        "messages": [
+        "messages": [_ollama_message(m) for m in messages]
+        if tools
+        else [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in messages
             if m.get("role") != "tool"
         ],
+        **({"tools": tools} if tools else {}),
         "stream": stream,
         # Qwen3.5 spends 20-30s thinking silently on CPU unless think=False;
         # native /api/chat also honors num_ctx and num_predict.
@@ -631,15 +698,19 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return {"role": "assistant", "content": content}
 
 
-def _local_stream(messages: list[dict[str, Any]]):
+def _local_stream(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
     content, t = "", time.time()
+    calls: list[dict[str, Any]] = []
     marked = False
     with httpx.stream(
         "POST",
         f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=True),
-        timeout=httpx.Timeout(120, connect=2.0, read=60),
+        json=_local_payload(messages, stream=True, tools=tools),
+        # With the tools the prompt is long: a PC with no GPU reads it for minutes.
+        timeout=httpx.Timeout(120, connect=2.0, read=300 if tools else 60),
     ) as r:
         r.raise_for_status()
         for line in r.iter_lines():
@@ -649,7 +720,20 @@ def _local_stream(messages: list[dict[str, Any]]):
                 chunk = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            delta = (chunk.get("message") or {}).get("content") or ""
+            message = chunk.get("message") or {}
+            for tc in message.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                calls.append(
+                    {
+                        "id": tc.get("id") or f"local_{len(calls)}",
+                        "type": "function",
+                        "function": {
+                            "name": fn.get("name") or "",
+                            "arguments": json.dumps(fn.get("arguments") or {}),
+                        },
+                    }
+                )
+            delta = message.get("content") or ""
             if delta:
                 if not marked:
                     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
@@ -660,12 +744,17 @@ def _local_stream(messages: list[dict[str, Any]]):
                 break
     if not marked:
         _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-    return {"role": "assistant", "content": content}
+    out: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls:
+        out["tool_calls"] = calls
+    return out
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
+    if local_only():
+        return _local(messages)
     url, headers, model = _endpoint(CLOUD_MODEL)
     if _skip_dead_omniroute(url, headers):
         return _local(messages)
@@ -707,6 +796,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
     global _OMNIROUTE_DOWN_UNTIL
+    if local_only():
+        return (yield from _local_stream(messages, _tools(own_browser)))
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
         return (yield from _local_stream(messages))
@@ -818,7 +909,7 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
     if (
         name == "self_dev"
         and args.get("action") in ("start", "go", "apply", "note")
-        and os.environ.get("ULTRON_SELF_DEV") != "1"
+        and not _self_dev_enabled()
     ):  # experimental: Ultron changing its own code is opt-in
         return (
             "Changing my own code is switched off in this version. It's experimental; "
@@ -1001,7 +1092,7 @@ def _announce(d: dict[str, Any]) -> str:
 def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     """Handle a pending draft/action. Returns the reply, or None to continue normally."""
     if draft.get("kind") == "pc":
-        if _YES.match(last) or _restates(last, draft.get("say", "")):
+        if _says_yes(last) or _restates(last, draft.get("say", "")):
             mod_name = draft.get("mod", "ultron.server.pc_control")
             mod = next((m for m in _modules() if m.__name__ == mod_name), None)
             if mod is None:
@@ -1013,9 +1104,10 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
                 result = f"That didn't work: {exc}"
             log_action(conv, f"approved:{draft['action']}", draft["args"], result)
             return result
-        if _NO.match(last):
-            return "Okay, cancelled."
-    elif _YES.match(last):
+        if _says_no(last):
+            said = "Okay, cancelled."
+            return spanish.answer(said) if spanish.is_spanish(last) else said
+    elif _says_yes(last):
         try:
             send_email(draft["to"], draft["subject"], draft["body"])
             log_action(
@@ -1028,7 +1120,7 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
         except Exception as exc:
             logger.warning("Sending email failed: %s", exc)
             return f"I couldn't send that email: {exc}"
-    if _NO.match(last):
+    if _says_no(last):
         return "Okay, I've discarded that draft."
     return None  # anything else: the draft is dropped and the message handled normally
 
@@ -1065,21 +1157,35 @@ _STEP_TOOLS = re.compile(
 
 _NO_CHANGE = "nothing on the page changed"  # desktop_control's click result says so
 # A request to act on the PC or a page (not a question): gets task-only context.
-_PC_TASK = re.compile(
-    r"\b(click|tap|press|open|close|scroll|type|unmute|mute|select|go back|go to|"
-    r"play|pause|skip|next|previous|like|follow|sort|search|switch|minimi[sz]e|maximi[sz]e)\b",
-    re.I,
+_PC_TASK = spanish.Either(
+    re.compile(
+        r"\b(click|tap|press|open|close|scroll|type|unmute|mute|select|go back|go to|"
+        r"play|pause|skip|next|previous|like|follow|sort|search|switch|minimi[sz]e|maximi[sz]e)\b",
+        re.I,
+    ),
+    r"\b(clic|toca|tocale|presiona|apreta|abri|abre|abrime|abreme|cerra|cierra|baja|"
+    r"bajale|sube|subi|subile|escribi|escribe|selecciona|elegi|elige|volve|regresa|"
+    r"anda a|ve a|reproduci|reproduce|pone|ponele|pausa|salta|busca|buscame|cambia|"
+    r"minimiza|maximiza|dale (clic|like|play)|ordena|segui|sigue)\b",
 )
-_ANNOUNCED = re.compile(
-    r"\b(let me|i'?ll|i will|i'?m going to|i am going to|i'?m on it)\b|"
-    r"\b(opening|clicking|going|navigating|searching|typing|pressing|scrolling|launching|"
-    r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b",
-    re.I,
+_ANNOUNCED = spanish.Either(
+    re.compile(
+        r"\b(let me|i'?ll|i will|i'?m going to|i am going to|i'?m on it)\b|"
+        r"\b(opening|clicking|going|navigating|searching|typing|pressing|scrolling|launching|"
+        r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b",
+        re.I,
+    ),
+    r"\b(voy a|ya voy|dejame|en eso estoy|(abriendo|buscando|escribiendo|cargando|"
+    r"entrando)\b[^.!?]{0,40}\bahora)\b",
 )
-_CLAIMED_DONE = re.compile(
-    r"\s*(done|all done|it'?s (now )?(open|done)|(i'?ve |i have )?(un)?(mut|click|tapp|open|"
-    r"press|play|paus|start|launch|clos|scroll|typ|search|select|turn)\w*ed)\b",
-    re.I,
+_CLAIMED_DONE = spanish.Either(
+    re.compile(
+        r"\s*(done|all done|it'?s (now )?(open|done)|(i'?ve |i have )?(un)?(mut|click|tapp|open|"
+        r"press|play|paus|start|launch|clos|scroll|typ|search|select|turn)\w*ed)\b",
+        re.I,
+    ),
+    r"\s*(listo|hecho|ya (esta|quedo|lo|la|abri|cerre)|(abri|cerre|escribi|busque|"
+    r"puse|pause|seleccione)\b)",
 )
 
 
@@ -1489,12 +1595,23 @@ _WEATHER_Q = re.compile(
     r"\b(?:weather|temperature|forecast|raining|humidity)\b.*?\b(?:in|at|for|of)\s+([^?!.]+)",
     re.I,
 )
-_LIVE_Q = re.compile(
-    r"\b(latest|current(?:ly)?|today'?s?|tonight|tomorrow|yesterday|this (?:week|month|year)"
-    r"|right now|news|headlines?|price|cost|rate|stocks?|shares?|score|won|winner|results?"
-    r"|election|weather|temperature|forecast|who is|who's|who was|who won|when is|when did"
-    r"|when was|where is|how much|how many)\b",
+_WEATHER_ES = re.compile(
+    r"\b(?:clima|temperatura|pron[oó]stico|llueve|lloviendo|llover|humedad|calor)\b.*?"
+    r"\b(?:en|para)\s+([^?!.]+)",
     re.I,
+)
+_LIVE_Q = spanish.Either(
+    re.compile(
+        r"\b(latest|current(?:ly)?|today'?s?|tonight|tomorrow|yesterday|this (?:week|month|year)"
+        r"|right now|news|headlines?|price|cost|rate|stocks?|shares?|score|won|winner|results?"
+        r"|election|weather|temperature|forecast|who is|who's|who was|who won|when is|when did"
+        r"|when was|where is|how much|how many)\b",
+        re.I,
+    ),
+    r"\b(ultim[oa]s?|actual(mente)?|hoy|esta (semana|noche)|este (mes|ano)|manana|ayer|"
+    r"ahorita|noticias|precio|cuesta|vale|cambio|dolar|acciones|marcador|gano|ganaron|"
+    r"resultados?|elecciones|clima|temperatura|pronostico|quien (es|fue|gano)|"
+    r"cuando (es|fue|juega)|donde (es|esta|queda)|cuant[oa]s?)\b",
 )
 _ASK = re.compile(
     r"^\W*((hey|ok|okay)\s+)?((ultron|ultron)\W+)?((can|could|would|will) you\s+|please\s+)*"
@@ -1502,11 +1619,16 @@ _ASK = re.compile(
     re.I,
 )
 # Questions about the user, this PC or Ultron's own tools are not web questions.
-_PERSONAL = re.compile(
-    r"\b(my|me|mine|i|i'?m|you|your|yourself|remind\w*|remember|e-?mails?|mail|inbox|"
-    r"calendar|meetings?|screen|pc|computer|laptop|battery|cpu|disk|apps?|open|close|"
-    r"bug bounty|time is it|the time|date today)\b",
-    re.I,
+_PERSONAL = spanish.Either(
+    re.compile(
+        r"\b(my|me|mine|i|i'?m|you|your|yourself|remind\w*|remember|e-?mails?|mail|inbox|"
+        r"calendar|meetings?|screen|pc|computer|laptop|battery|cpu|disk|apps?|open|close|"
+        r"bug bounty|time is it|the time|date today)\b",
+        re.I,
+    ),
+    r"\b(mi|mis|yo|vos|tu|tus|te|me|tengo|recordame|recordatorios?|correos?|mensajes?|"
+    r"calendario|reunion(es)?|pantalla|compu|computadora|bateria|disco|abri|abre|cerra|"
+    r"cierra|que hora|la hora)\b",
 )
 
 
@@ -1514,23 +1636,37 @@ _PERSONAL = re.compile(
 # answers, so a small model never reaches for a Google search or its own browser.
 _ULTRON_BROWSER = re.compile(r"\b(your|ultron'?s?) (own )?browser\b", re.I)
 # A follow-up about that page ("click discussions") once the talk is about it.
-_PAGE_ACT = re.compile(
-    r"\b(click|press|open|read|scroll|check|see|look|tab|link|button|page|select|go back)\b",
-    re.I,
+_PAGE_ACT = spanish.Either(
+    re.compile(
+        r"\b(click|press|open|read|scroll|check|see|look|tab|link|button|page|select|go back)\b",
+        re.I,
+    ),
+    r"\b(clic|toca|presiona|abri|abre|lee|leeme|baja|sube|subi|mira|ve|pestana|enlace|"
+    r"boton|pagina|selecciona|elegi|volve)\b",
 )
-_QUESTION = re.compile(
-    r"(what|who|whom|whose|when|where|why|how|is|are|was|were|do|does|did|can|could|"
-    r"will|would|should|tell)\b",
-    re.I,
+_QUESTION = spanish.Either(
+    re.compile(
+        r"(what|who|whom|whose|when|where|why|how|is|are|was|were|do|does|did|can|could|"
+        r"will|would|should|tell)\b",
+        re.I,
+    ),
+    r"\W*(que|quien|cual|cuando|donde|por que|como|es|son|esta|estan|hay|puede|podes|"
+    r"puedes|decime|dime|cuanto|cuantos|cuantas)\b",
 )
 # "open chrome" launches the browser; it's not about the page inside it.
-_LAUNCH_BROWSER = re.compile(
-    r"(open|launch|start)( up)? (microsoft )?(edge|chrome)( browser)?", re.I
+_LAUNCH_BROWSER = spanish.Either(
+    re.compile(
+        r"(open|launch|start)( up)? (microsoft )?(edge|chrome)( browser)?", re.I
+    ),
+    r"(abri|abre|abrime|abreme) (el )?(edge|chrome|navegador)",
 )
-_OWN_PAGE = re.compile(
-    r"\b(edge|chrome)\b|\bmy (web ?)?browser\b|"
-    r"\b(this|that|the|current|open|same)\s+(\w+\s+)?page\b|\balready open\b",
-    re.I,
+_OWN_PAGE = spanish.Either(
+    re.compile(
+        r"\b(edge|chrome)\b|\bmy (web ?)?browser\b|"
+        r"\b(this|that|the|current|open|same)\s+(\w+\s+)?page\b|\balready open\b",
+        re.I,
+    ),
+    r"\bmi navegador\b|\b(esta|esa|la|misma) (\w+ )?pagina\b|\bya abiert[oa]\b",
 )
 
 
@@ -1592,10 +1728,11 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
                     else "If the user named a different site or app, ignore this page."
                 )
             )
-    m = _WEATHER_Q.search(ask)
+    m = _WEATHER_Q.search(ask) or _WEATHER_ES.search(ask)
     if m:
         place = re.sub(
-            r"\b(right now|now|today|tomorrow|tonight|currently|please)\b",
+            r"\b(right now|now|today|tomorrow|tonight|currently|please|hoy|mañana|ahorita|"
+            r"ahora|por favor|pues)\b",
             "",
             m.group(1),
             flags=re.I,
@@ -1637,18 +1774,21 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         return
+    in_spanish = spanish.is_spanish(last)
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
         draft = None
     if draft is not None:
         done = _approved(conv, draft, last)
         if done is not None:
-            yield done
+            yield spanish.answer(done) if in_spanish else done
             return
 
     quick = _instant(conv, last)
+    if quick is None and (english := spanish.command(last)):
+        quick, in_spanish = _instant(conv, english), True
     if quick is not None:
-        yield quick
+        yield spanish.answer(quick) if in_spanish else quick
         return
 
     from ultron.server import pilot_mode
@@ -1671,7 +1811,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()}{spanish.reply_rule(last)} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     said_before = [
         m["content"]
@@ -1901,6 +2041,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             # Read the draft back from code, not the model: what the user
             # approves is exactly what would be sent (no paraphrased recipient).
             yield (" " if shown else "") + _announce(_DRAFTS[conv])
+            if in_spanish:
+                yield " Decí «sí» para hacerlo, o «cancelá»."
             return
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)

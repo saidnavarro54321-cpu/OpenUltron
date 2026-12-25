@@ -17,18 +17,26 @@ from __future__ import annotations
 import os
 import queue
 import re
+import shutil
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ultron.core.paths import get_config_dir
+from ultron.server import risk_words
 
 PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
 
 
 def _browser_binary() -> dict[str, str]:
     """Edge if installed, else Brave (same engine). Ultron keeps its own profile."""
+    if sys.platform == "linux":
+        for name in ("google-chrome-stable", "microsoft-edge-stable", "brave-browser"):
+            if found := shutil.which(name):
+                return {"executable_path": found}
+        return {}  # Playwright's own Chromium, which the installer downloads
     roots = [
         root
         for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
@@ -309,6 +317,37 @@ def _named_by_user(host: str, said: str) -> bool:
     return bool(base) and (base in said.lower() or base.split(".")[0] in said.lower())
 
 
+_SEARCH_FIELD = re.compile(r"search|buscar|búsqueda|find|filter|url", re.I)
+_FOCUSED_JS = """() => { const e = document.activeElement || document.body;
+  return [e.tagName, e.type || '', e.isContentEditable,
+    (e.getAttribute('aria-label') || e.placeholder || e.name || e.innerText
+     || e.value || '').slice(0, 80)]; }"""
+
+
+def _label(loc: Any) -> str:
+    """The words on the element that was found."""
+    if loc is None:
+        return ""
+    try:
+        said = loc.inner_text(timeout=2000) or loc.get_attribute("value") or ""
+        said = said or loc.get_attribute("aria-label") or ""
+    except Exception:  # noqa: BLE001 - it went away
+        return ""
+    return " ".join(said.split())[:80] if isinstance(said, str) else ""
+
+
+def _enter_would(page: Any) -> str:
+    """What Enter on the focused element would send or submit, else ""."""
+    tag, kind, editable, name = page.evaluate(_FOCUSED_JS)
+    if kind == "search" or risk_words.search_box(name, _SEARCH_FIELD):
+        return ""
+    if tag in ("INPUT", "TEXTAREA") or editable:
+        return f"the box “{name[:40]}”" if name else "a text box"
+    if tag in ("BODY", "HTML") or not risk_words.risky(name, _RISKY_CLICK):
+        return ""
+    return f"“{name[:40]}”"
+
+
 def _locate(page: Any, text: str) -> Any:
     pat = re.compile(re.escape(text), re.I)
     for loc in (
@@ -369,7 +408,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("text", "")).strip()[:100]
         if not target:
             return "What should I click?"
-        if _RISKY_CLICK.search(target):
+        # "Continue" may find "Continue and pay": judge the element that will be hit.
+        label = _w().call(lambda w: _label(_locate(w._page(), target)))
+        if risk_words.risky(target, _RISKY_CLICK) or risk_words.risky(
+            label, _RISKY_CLICK
+        ):
+            target = label or target
             return {
                 "confirm": f"I'm about to click “{target}” in the Ultron browser. That may buy, send, submit or "
                 "change something. Say yes to click it, or cancel.",
@@ -383,7 +427,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             str(args.get("field", "")).strip()[:100],
             str(args.get("text", ""))[:2000],
         )
-        if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
+        if re.search(
+            r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I
+        ) or risk_words.secret_field(field):
             return "I don't type passwords, PINs, codes or card numbers. Please type that yourself in the Ultron browser."
 
         def type_(w: _Worker) -> str:
@@ -408,6 +454,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 return "I don't type passwords, PINs or codes. Please type that one yourself in the Ultron browser."
             loc.fill(text)
             if args.get("press_enter"):
+                if not risk_words.search_box(field, _SEARCH_FIELD):
+                    return {
+                        "confirm": f"I typed it into {field}. Pressing Enter may send or "
+                        "submit it. Say yes to press it, or cancel.",
+                        "action": "browser_submit",
+                        "args": {},
+                    }
                 loc.press("Enter")
             return f"Typed into {field}."
 
@@ -427,6 +480,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "arrowleft": "ArrowLeft",
             "arrowright": "ArrowRight",
         }.get(key, key.capitalize())
+        if key == "enter" and (what := _w().call(lambda w: _enter_would(w._page()))):
+            return {
+                "confirm": f"I'm about to press Enter on {what} in the Ultron browser. That "
+                "may send or submit. Say yes to press it, or cancel.",
+                "action": "browser_submit",
+                "args": {},
+            }
         return _w().call(
             lambda w: (w._page().keyboard.press(canon), f"Pressed {canon}.")[1]
         )
@@ -438,6 +498,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 
 def execute(action: str, args: dict[str, Any]) -> str:
+    if action == "browser_submit":
+        return _w().call(
+            lambda w: (w._page().keyboard.press("Enter"), "Pressed Enter.")[1]
+        )
+
     if action == "browser_goto":
 
         def go(w: _Worker) -> str:

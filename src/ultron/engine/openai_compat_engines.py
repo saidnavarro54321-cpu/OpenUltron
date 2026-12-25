@@ -115,6 +115,10 @@ class OmniRouteEngine(_OpenAICompatibleEngine):
         it). Override with ``OMNIROUTE_REASONING`` (e.g. ``low``); empty = omit."""
         import os
 
+        from ultron.server.ultron_brain import local_only
+
+        if local_only():  # the callers answer from local Ollama instead
+            raise RuntimeError("cloud models are off (ULTRON_PROVIDER is not set)")
         effort = os.environ.get("OMNIROUTE_REASONING", "none").strip()
         return {"reasoning_effort": effort, **kwargs} if effort else kwargs
 

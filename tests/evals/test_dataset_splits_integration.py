@@ -1,6 +1,6 @@
 """Integration test: each provider's split kwarg produces disjoint train/test slices.
 
-Marked ``hub``: every provider here downloads a real corpus from the
+Marked ``hub``: the providers in the parametrized test download a real corpus from the
 HuggingFace Hub, so the module is excluded from the default CI lane (which
 runs ``-m "not live and not cloud and not hub"``). A transient Hub outage
 or rate-limit raises connectivity errors (``LocalEntryNotFoundError``,
@@ -12,10 +12,21 @@ with ``pytest -m hub``.
 from __future__ import annotations
 
 import importlib
+from importlib import metadata
 
 import pytest
 
-pytestmark = pytest.mark.hub
+# Only these may be absent; anything else that fails to import is a real error.
+OPTIONAL = {"datasets", "tau2"}
+
+
+def _not_installed(exc: ImportError) -> bool:
+    if isinstance(exc.__cause__, metadata.PackageNotFoundError):
+        return True  # TauBench: tau2 was never installed
+    return isinstance(exc, ModuleNotFoundError) and (
+        (exc.name or "").split(".")[0] in OPTIONAL
+    )
+
 
 PROVIDERS = [
     ("ultron.evals.datasets.pinchbench", "PinchBenchDataset"),
@@ -28,6 +39,7 @@ PROVIDERS = [
 ]
 
 
+@pytest.mark.hub
 @pytest.mark.slow
 @pytest.mark.parametrize("mod_name,cls_name", PROVIDERS)
 def test_train_and_test_are_disjoint_per_provider(mod_name, cls_name):
@@ -47,7 +59,9 @@ def test_train_and_test_are_disjoint_per_provider(mod_name, cls_name):
         train_ds.load(split="train", seed=42)
         test_ds = ds_cls()
         test_ds.load(split="test", seed=42)
-    except (ImportError, ModuleNotFoundError) as exc:
+    except ImportError as exc:
+        if not _not_installed(exc):
+            raise
         pytest.skip(f"{cls_name}: optional upstream not installed ({exc})")
     except Exception as exc:  # noqa: BLE001 — HF errors live in many modules
         msg = str(exc)
@@ -73,6 +87,7 @@ def test_train_and_test_are_disjoint_per_provider(mod_name, cls_name):
     if total < 10:
         pytest.skip("dataset too small for a 20/80 split")
 
+    assert train_ids and test_ids, f"{cls_name}: one split came back empty"
     assert train_ids.isdisjoint(test_ids)
     assert total == train_ds.size() + test_ds.size()
 

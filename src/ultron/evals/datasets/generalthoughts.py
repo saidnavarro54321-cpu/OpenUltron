@@ -59,6 +59,15 @@ class GeneralThoughtsDataset(DatasetProvider):
         from datasets import load_dataset
 
         ds = load_dataset(HF_DATASET_ID, split=HF_SPLIT)
+        # Without a split or shuffle only the first rows are used: don't turn the
+        # whole corpus into Python objects for them.
+        if (
+            split is None
+            and seed is None
+            and max_samples is not None
+            and hasattr(ds, "select")
+        ):
+            ds = ds.select(range(min(max_samples, len(ds))))
         rows: List[MutableMapping[str, object]]
         if hasattr(ds, "to_list"):
             rows = ds.to_list()

@@ -1,0 +1,16 @@
+# Servicio de usuario (sin root). Solo escucha en este equipo: 127.0.0.1.
+# instalar-ultron.sh lo copia a ~/.config/systemd/user y cambia @DESTINO@.
+[Unit]
+Description=Ultron
+
+[Service]
+WorkingDirectory=@DESTINO@
+# El servidor mismo muestra el panel: solo se aceptan pedidos de esa pagina.
+Environment=ULTRON_HUD_PORT=8000
+# Las claves son opcionales. El "-" deja arrancar sin el archivo.
+EnvironmentFile=-%h/.openjarvis/cloud-keys.env
+ExecStart="@DESTINO@/.venv/bin/ultron" serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+# Las apps que Ultron abre siguen abiertas si Ultron se reinicia.
+KillMode=process

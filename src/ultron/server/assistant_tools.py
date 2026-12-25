@@ -27,7 +27,6 @@ import shutil
 import subprocess
 import threading
 import time
-import webbrowser
 from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -37,8 +36,10 @@ from urllib.parse import quote
 import httpx
 import tomllib
 
+from ultron import spanish
 from ultron.core.paths import get_config_dir
 from ultron.core.utils import open_path
+from ultron.server import linux_pc
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -177,8 +178,11 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
-def _asked(said: str, pattern: str) -> bool:
-    return re.search(pattern, said or "", re.I) is not None
+def _asked(said: str, pattern: str, in_spanish: str) -> bool:
+    return (
+        re.search(pattern, said or "", re.I) is not None
+        or re.search(in_spanish, spanish.bare(said or "")) is not None
+    )
 
 
 def _untrusted(source: str, data: Any) -> dict[str, Any]:
@@ -539,11 +543,15 @@ _RISKY_EXT = {
 _LAST_FILES: list[Path] = []
 
 
+def _user_dir(name: str) -> Path:
+    return linux_pc.user_dir(_HOME, name) if linux_pc.LINUX else _HOME / name
+
+
 def _roots(folder: str | None) -> list[Path]:
     names = [
         f for f in _FOLDERS if folder and f.lower() == folder.strip().lower()
     ] or _FOLDERS
-    roots = [_HOME / n for n in names]
+    roots = [_user_dir(n) for n in names]
     roots += [p / n for p in _HOME.glob("OneDrive*") for n in names]
     return [r for r in roots if r.is_dir()]
 
@@ -591,6 +599,8 @@ def _show(p: Path) -> str:
 
 
 def _clipboard() -> str:
+    if linux_pc.LINUX:
+        return linux_pc.clipboard().strip()
     r = subprocess.run(
         [
             "powershell",
@@ -616,6 +626,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if not _asked(
             said,
             r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that))\b",
+            spanish.REMEMBER,
         ):
             return "Only save memories when the user explicitly asks you to remember something."
         if not fact:
@@ -634,7 +645,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "forget":
         words = str(args.get("fact", "")).strip()
-        if not words or not _asked(said, r"\b(forget|delete|remove|erase|bhool)\b"):
+        if not words or not _asked(
+            said, r"\b(forget|delete|remove|erase|bhool)\b", spanish.FORGET
+        ):
             return "Only forget things when the user asks."
         with _lock, db() as con:
             n = con.execute(
@@ -648,7 +661,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "set_reminder":
         text = str(args.get("text", "")).strip()[:200]
         if not _asked(
-            said, r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b"
+            said,
+            r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b",
+            spanish.REMIND,
         ):
             return "Only set reminders the user asked for."
         when = _parse_when(args.get("at"), args.get("in_minutes"))
@@ -706,7 +721,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "https://calendar.google.com/calendar/render?action=TEMPLATE"
             f"&text={quote(title)}&dates={start:{fmt}}/{end:{fmt}}"
         )
-        webbrowser.open(url)
+        from ultron.server import own_browser
+
+        own_browser.open_url(url)
         return f"I've opened '{title}' for {_nice(start)} in Google Calendar. Ask the user to click Save there."
 
     if name == "morning_brief":
@@ -745,6 +762,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if not _asked(
             said,
             r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b",
+            spanish.SCREEN,
         ):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
@@ -755,6 +773,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
+        if linux_pc.LINUX:
+            return linux_pc.media(action, int(args.get("level") or 0))
         if action == "set_volume":
             level = max(0, min(int(args.get("level") or 0), 100))
             _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
@@ -770,6 +790,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "set_brightness":
         level = max(0, min(int(args.get("level") or 0), 100))
+        if linux_pc.LINUX:
+            return linux_pc.brightness(level)
         r = subprocess.run(
             [
                 "powershell",
@@ -845,13 +867,16 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
-        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
+        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b", spanish.CLIPBOARD):
             return "Only read the clipboard when the user asks about what they copied."
         text = _clipboard()[:4000]
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 
     if name == "lock_pc":
-        ctypes.windll.user32.LockWorkStation()
+        if linux_pc.LINUX:
+            linux_pc.lock()
+        else:
+            ctypes.windll.user32.LockWorkStation()
         return "PC locked."
 
     if name == "power":
@@ -879,11 +904,14 @@ def execute(action: str, args: dict[str, Any]) -> str:
         return f"Opened {Path(args['path']).name}."
     if action == "move_file":
         src = Path(args["path"])
-        dest = _HOME / args["to"] / src.name
+        dest = _user_dir(args["to"]) / src.name
         if dest.exists():
             return f"{dest.name} already exists in {args['to']}; I didn't overwrite it."
         shutil.move(str(src), str(dest))
         return f"Moved {src.name} to {args['to']}."
+    if action == "power" and linux_pc.LINUX:
+        linux_pc.power(args["action"])
+        return f"Okay, {args['action']} now."
     if action == "power":
         cmd = {
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],

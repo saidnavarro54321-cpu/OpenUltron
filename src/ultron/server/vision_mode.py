@@ -80,11 +80,14 @@ def look(
     *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
     the small local model, which can't point; *prefer* tries that model first."""
     from ultron.server.cloud_router import _load_keys
+    from ultron.server.ultron_brain import local_only
 
     b64 = jpeg_b64(image)
     text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
     keys = _load_keys()
-    for base, key_name, model in sorted(CLOUD, key=lambda c: prefer not in c[2]):
+    # Local only: a picture never leaves this PC, even with cloud keys on file.
+    cloud = [] if local_only() else sorted(CLOUD, key=lambda c: prefer not in c[2])
+    for base, key_name, model in cloud:
         key = keys.get(key_name) or os.environ.get(key_name)
         if not key or time.time() - _DOWN.get(model, 0) < DOWN_FOR:
             continue
